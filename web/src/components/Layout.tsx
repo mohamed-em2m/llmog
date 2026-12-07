@@ -20,12 +20,12 @@ import { ServerHealthBadge } from "./ServerHealthBadge";
 import { IconButton } from "./ui";
 
 const NAV = [
-  { to: "/endpoint", label: "Model & Endpoint", icon: SlidersHorizontal, title: "Model & Endpoint" },
-  { to: "/batch", label: "Batch Processing", icon: Layers, title: "Batch Processing" },
-  { to: "/draw", label: "Draw & Recognize", icon: PenTool, title: "Draw & Recognize" },
-  { to: "/prompts", label: "Prompt Templates", icon: BrainCircuit, title: "Prompt Templates" },
-  { to: "/realtime", label: "Real-Time Detection", icon: MonitorPlay, title: "Real-Time Detection" },
-  { to: "/realtime-draw", label: "Real-Time Draw", icon: ScanEye, title: "Real-Time Draw" },
+  { to: "/endpoint", label: "Model & Endpoint", short: "Model", icon: SlidersHorizontal, title: "Model & Endpoint" },
+  { to: "/batch", label: "Batch Processing", short: "Batch", icon: Layers, title: "Batch Processing" },
+  { to: "/draw", label: "Draw & Recognize", short: "Draw", icon: PenTool, title: "Draw & Recognize" },
+  { to: "/prompts", label: "Prompt Templates", short: "Prompts", icon: BrainCircuit, title: "Prompt Templates" },
+  { to: "/realtime", label: "Real-Time Detection", short: "Live", icon: MonitorPlay, title: "Real-Time Detection" },
+  { to: "/realtime-draw", label: "Real-Time Draw", short: "Live Draw", icon: ScanEye, title: "Real-Time Draw" },
 ];
 
 function Brand() {
@@ -208,10 +208,37 @@ export function Layout() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1560px] flex-1 px-4 py-5 lg:px-7 lg:py-6">
+        <main className="mx-auto w-full max-w-[1560px] flex-1 px-4 py-5 pb-20 lg:px-7 lg:py-6 lg:pb-6">
           <Outlet />
         </main>
       </div>
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t px-1 py-1.5 backdrop-blur-md lg:hidden"
+        style={{
+          borderColor: "var(--border)",
+          background: "color-mix(in srgb, var(--surface) 92%, transparent)",
+        }}
+        aria-label="Bottom navigation"
+      >
+        {NAV.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              className={({ isActive }) =>
+                cx(
+                  "flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors",
+                  isActive ? "text-[var(--accent)]" : "text-[var(--muted)]",
+                )
+              }
+            >
+              <Icon size={18} />
+              <span className="truncate">{item.short}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
       <Toasts />
     </div>
   );
