@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
+  Copy,
   Eye,
   EyeOff,
   List,
@@ -64,6 +66,7 @@ export function DetectionViewer({
   const [maximized, setMaximized] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
   const dragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const activeIdx = selectedIdx ?? hoveredIdx;
 
@@ -214,9 +217,20 @@ export function DetectionViewer({
     setPan({ x: 0, y: 0 });
   };
 
-  const visibleCount = annotations.filter(
+  const visibleAnnotations = annotations.filter(
     (a) => a.score === undefined || a.score >= threshold,
-  ).length;
+  );
+  const visibleCount = visibleAnnotations.length;
+
+  const copyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(visibleAnnotations, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const body = (
     <div className={cx("panel overflow-hidden", maximized && "fixed inset-3 z-50 flex flex-col", className)}>
@@ -242,6 +256,12 @@ export function DetectionViewer({
           </IconButton>
           <IconButton onClick={() => setZoom((z) => Math.max(0.2, z / 1.2))} title="Zoom out">
             <ZoomOut size={14} />
+          </IconButton>
+          <span className="min-w-[38px] text-center text-[11px] font-semibold tabular-nums" style={{ color: "var(--muted)" }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          <IconButton onClick={copyJson} title="Copy visible annotations JSON">
+            {copied ? <Check size={14} /> : <Copy size={14} />}
           </IconButton>
           <IconButton onClick={reset} title="Reset view">
             <RotateCcw size={14} />
