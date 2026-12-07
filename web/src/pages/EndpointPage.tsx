@@ -166,6 +166,20 @@ export function EndpointPage() {
 
   return (
     <div className="flex flex-col gap-5">
+      <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-bold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+            Active endpoint
+          </span>
+          <Badge tone="accent">{mode === "external" ? "External API" : "Local server"}</Badge>
+          <span className="font-mono text-[11px]" style={{ color: "var(--text-soft)" }}>
+            {mode === "external"
+              ? `${external?.model || "no model"} @ ${external?.url || "no URL"}`
+              : `${local?.backend || "llama.cpp"} · port ${local?.port ?? 8080}`}
+          </span>
+        </div>
+        {mode === "local" ? <Badge tone={serverTone}>{serverLabel}</Badge> : null}
+      </Card>
       <div className="grid gap-5 xl:grid-cols-[1.15fr_1fr]">
         {/* Endpoint mode + external/local */}
         <div className="flex flex-col gap-5">
