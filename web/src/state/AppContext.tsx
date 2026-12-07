@@ -35,6 +35,7 @@ interface AppContextValue {
   toggleTheme: () => void;
   toasts: Toast[];
   toast: (message: string, kind?: ToastKind) => void;
+  dismissToast: (id: number) => void;
   authRequired: boolean;
   authenticated: boolean;
   onLogout: () => void;
@@ -83,6 +84,10 @@ export function AppProvider({
       /* ignore */
     }
   }, [theme]);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const toast = useCallback((message: string, kind: ToastKind = "info") => {
     const id = toastId.current++;
@@ -139,6 +144,7 @@ export function AppProvider({
       toggleTheme,
       toasts,
       toast,
+      dismissToast,
       authRequired,
       authenticated,
       onLogout,
@@ -154,6 +160,7 @@ export function AppProvider({
       toggleTheme,
       toasts,
       toast,
+      dismissToast,
       authRequired,
       authenticated,
       onLogout,

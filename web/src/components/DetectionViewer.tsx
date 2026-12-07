@@ -62,13 +62,25 @@ export function DetectionViewer({
   const [threshold, setThreshold] = useState(0);
   const [listOpen, setListOpen] = useState(showList);
   const [maximized, setMaximized] = useState(false);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const dragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const activeIdx = selectedIdx ?? hoveredIdx;
 
   const dims = useMemo(() => {
     const w = natural.w || width || 1;
     const h = natural.h || height || 1;
     return { w, h };
   }, [natural, width, height]);
+
+  useEffect(() => {
+    if (!maximized) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMaximized(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [maximized]);
 
   useEffect(() => {
     if (!imageUrl) {
@@ -140,11 +152,15 @@ export function DetectionViewer({
     ctx.font = `${Math.max(11, Math.min(16, Math.round(12 * Math.sqrt(zoom))))}px Inter, sans-serif`;
     ctx.textBaseline = "top";
     visible.forEach((ann, index) => {
+      const isFocused = activeIdx === null || activeIdx === index;
       const color = ann.color || DEFAULT_COLORS[index % DEFAULT_COLORS.length];
       const x = ox + ann.bbox.x * scale;
       const y = oy + ann.bbox.y * scale;
       const w = ann.bbox.width * scale;
       const h = ann.bbox.height * scale;
+      ctx.save();
+      ctx.globalAlpha = isFocused ? 1 : 0.28;
+      ctx.lineWidth = activeIdx === index ? Math.max(3, Math.round(scale * 2.4)) : Math.max(2, Math.round(scale * 1.6));
       ctx.strokeStyle = color;
       ctx.strokeRect(x, y, w, h);
       const label =
@@ -159,8 +175,9 @@ export function DetectionViewer({
       ctx.fillRect(x, ly, textW + pad * 2, labelH);
       ctx.fillStyle = "#fff";
       ctx.fillText(label, x + pad, ly + 3);
+      ctx.restore();
     });
-  }, [annotations, dims, pan, showAnnotations, showImage, threshold, zoom]);
+  }, [activeIdx, annotations, dims, pan, showAnnotations, showImage, threshold, zoom]);
 
   useEffect(() => {
     draw();
@@ -290,11 +307,20 @@ export function DetectionViewer({
             <div className="flex flex-col gap-1.5">
               {annotations
                 .filter((a) => a.score === undefined || a.score >= threshold)
-                .map((ann, idx) => (
-                  <div
+                .map((ann, idx) => {
+                  const isActive = activeIdx === idx;
+                  return (
+                  <button
+                    type="button"
                     key={`${ann.label}-${idx}`}
-                    className="rounded-lg border px-2 py-1.5"
-                    style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
+                    onMouseEnter={() => setHoveredIdx(idx)}
+                    onMouseLeave={() => setHoveredIdx(null)}
+                    onClick={() => setSelectedIdx((prev) => (prev === idx ? null : idx))}
+                    className="w-full rounded-lg border px-2 py-1.5 text-left transition-colors"
+                    style={{
+                      borderColor: isActive ? "var(--accent)" : "var(--border)",
+                      background: isActive ? "var(--surface)" : "var(--surface-2)",
+                    }}
                   >
                     <div className="flex items-center gap-2">
                       <span
@@ -310,8 +336,9 @@ export function DetectionViewer({
                         </span>
                       ) : null}
                     </div>
-                  </div>
-                ))}
+                  </button>
+                  );
+                })}
               {visibleCount === 0 ? (
                 <div className="py-3 text-center text-xs" style={{ color: "var(--muted)" }}>
                   {annotations.length ? "All boxes are below the score filter." : "No annotations."}

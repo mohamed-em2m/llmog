@@ -50,7 +50,7 @@ function Brand() {
 }
 
 function Toasts() {
-  const { toasts } = useApp();
+  const { toasts, dismissToast } = useApp();
   return (
     <div className="pointer-events-none fixed bottom-5 right-5 z-[100] flex w-[min(92vw,380px)] flex-col gap-2">
       {toasts.map((t) => {
@@ -63,7 +63,7 @@ function Toasts() {
         return (
           <div
             key={t.id}
-            className="pointer-events-auto animate-fade-in rounded-xl border px-4 py-3 text-sm font-medium shadow-lg"
+            className="pointer-events-auto flex animate-fade-in items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg"
             style={{
               background: "var(--surface)",
               borderColor: tone,
@@ -71,7 +71,15 @@ function Toasts() {
               borderLeftWidth: 4,
             }}
           >
-            {t.message}
+            <span className="min-w-0 flex-1 break-words">{t.message}</span>
+            <button
+              type="button"
+              onClick={() => dismissToast(t.id)}
+              aria-label="Dismiss notification"
+              className="mt-0.5 shrink-0 opacity-60 transition-opacity hover:opacity-100"
+            >
+              <X size={14} />
+            </button>
           </div>
         );
       })}
@@ -88,6 +96,15 @@ export function Layout() {
   useEffect(() => {
     setDrawer(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!drawer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawer(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawer]);
 
   const sidebar = (
     <div className="flex h-full flex-col gap-5 p-4">
