@@ -347,6 +347,12 @@ export function BatchPage() {
         </div>
         {run ? (
           <div className="mt-3">
+            <div className="mb-1.5 flex items-center justify-between text-xs font-semibold" style={{ color: "var(--muted)" }}>
+              <span>
+                {run.done} / {run.total} images
+              </span>
+              <span className="tabular-nums">{progressPct}%</span>
+            </div>
             <ProgressBar percent={progressPct} />
             {run.logs ? (
               <details className="mt-2">

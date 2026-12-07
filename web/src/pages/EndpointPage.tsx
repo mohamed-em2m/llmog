@@ -228,9 +228,23 @@ export function EndpointPage() {
                   ) : null}
                 </div>
                 {testResult?.ok && testResult.models?.length ? (
-                  <div className="text-[11px]" style={{ color: "var(--muted)" }}>
-                    Models: {testResult.models.slice(0, 6).join(", ")}
-                    {testResult.models.length > 6 ? "…" : ""}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
+                    <span>Models:</span>
+                    {testResult.models.slice(0, 8).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() =>
+                          setExternal((prev) => ({ ...(prev || { url: "", api_key: "", model: "" }), model: m }))
+                        }
+                        className="rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:border-[var(--accent)]"
+                        style={{ borderColor: "var(--border)", background: "var(--surface-2)", color: "var(--text)" }}
+                        title="Click to use this model"
+                      >
+                        {m}
+                      </button>
+                    ))}
+                    {testResult.models.length > 8 ? <span>+{testResult.models.length - 8} more</span> : null}
                   </div>
                 ) : null}
               </div>
