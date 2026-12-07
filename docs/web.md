@@ -200,3 +200,14 @@ The fake VLM used for local end-to-end checks lives in `scripts/fake_vlm.py`:
 uv run python scripts/fake_vlm.py --port 9099
 # then set the external endpoint to http://127.0.0.1:9099/v1
 ```
+
+## Recent UI/UX & Theme Notes
+
+- **Themes** (`web/src/index.css`, `web/src/state/AppContext.tsx`, `web/src/components/Layout.tsx`): Cycles `light` → `dark` → `terminal` → `midnight` via `toggleTheme()`, persisted in `localStorage` (`llmog.theme`).
+- **DetectionViewer** (`web/src/components/DetectionViewer.tsx`):
+  - `Escape` exits maximized view; `Escape` in `Layout.tsx` closes the mobile drawer.
+  - Hovering/clicking an annotation in the list highlights its box on the canvas and dims others.
+  - Toolbar includes live zoom percentage readout and one-click **Copy visible annotations JSON**.
+- **Toasts** (`web/src/state/AppContext.tsx`, `web/src/components/Layout.tsx`): `dismissToast(id)` + close (`×`) button on each toast.
+- **RealtimeDrawPage** (`web/src/pages/RealtimeDrawPage.tsx`): Guards `navigator.mediaDevices?.getUserMedia` with a clear `"Camera access requires HTTPS or localhost."` toast.
+- **BatchPage & EndpointPage**: `BatchPage.tsx` shows `{done} / {total} images` + percentage above the progress bar; `EndpointPage.tsx` renders clickable model chips from connection test results.
