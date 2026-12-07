@@ -62,6 +62,10 @@ export function RealtimeDrawPage() {
   useEffect(() => stopCamera, []);
 
   const startCamera = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast("Camera access requires HTTPS or localhost.", "error");
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 1280 }, height: { ideal: 720 } },
