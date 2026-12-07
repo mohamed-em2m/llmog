@@ -22,6 +22,9 @@ dependencies = [
     "langgraph>=0.2.0",
     "langchain-core>=0.3.0",
     "pre-commit>=4.6.2",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]
@@ -68,6 +71,8 @@ auto-annotation = "auto_annotation:main"
 classify-cli = "image_classification:main"
 # Launch the Gradio web interface (lives in the `interface` package)
 detection-gui = "interface.gui:main"
+# Launch the React web console + FastAPI backend
+detection-web = "api.main:main"
 
 [tool.setuptools]
 package-dir = { "" = "llmog" }
@@ -86,6 +91,7 @@ include = [
     "servers*",
     "interface*",
     "detection_viewer*",
+    "api*",
 ]
 exclude = ["*.egg-info"]
 

@@ -291,7 +291,29 @@ uv run llmog --task classify --input_folder imgs/ \
 
 ### 4. Launching the Web GUI
 
-To launch the interactive Gradio interface:
+The project ships two web interfaces that share the same Python detection
+engine.
+
+**React console (primary)** — modern, responsive, served by FastAPI with an
+optional free Cloudflare Tunnel:
+
+```bash
+./scripts/setup_web.sh        # deps + token + frontend build + cloudflared
+./scripts/start_web.sh        # local + public https://<random>.trycloudflare.com
+```
+
+Useful variants:
+
+```bash
+./scripts/start_web.sh --no-tunnel   # local only
+./scripts/start_web.sh --no-auth     # disable token auth
+./scripts/dev_web.sh                 # hot-reload frontend + backend
+```
+
+Full details (routes, configuration, API, security, troubleshooting) are in
+[`docs/web.md`](docs/web.md).
+
+**Gradio console (legacy, still supported)**:
 
 ```bash
 uv run detection-gui

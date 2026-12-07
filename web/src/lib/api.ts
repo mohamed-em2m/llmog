@@ -1,0 +1,219 @@
+import type {
+  BatchRun,
+  ClassifyResult,
+  ImageDetail,
+  Meta,
+  ServerStatus,
+  Settings,
+  UploadItem,
+  VideoJob,
+} from "./types";
+
+const TOKEN_KEY = "llmog.web.token";
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function getStoredToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredToken(token: string): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function withToken(url: string): string {
+  const token = getStoredToken();
+  if (!token) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
+async function parseError(res: Response): Promise<ApiError> {
+  let message = res.statusText || `HTTP ${res.status}`;
+  let code: string | undefined;
+  try {
+    const data = await res.json();
+    message = data.detail || data.message || message;
+    code = data.code;
+  } catch {
+    /* ignore */
+  }
+  return new ApiError(res.status, message, code);
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers || {});
+  const token = getStoredToken();
+  if (token) headers.set("X-API-Token", token);
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(path, { ...init, headers, credentials: "include" });
+  if (!res.ok) throw await parseError(res);
+  if (res.status === 204) return undefined as T;
+  const type = res.headers.get("content-type") || "";
+  if (type.includes("application/json")) return (await res.json()) as T;
+  return (await res.text()) as unknown as T;
+}
+
+export function apiGet<T>(path: string): Promise<T> {
+  return api<T>(path);
+}
+
+export function apiPost<T>(path: string, body?: unknown): Promise<T> {
+  return api<T>(path, {
+    method: "POST",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+export function apiPut<T>(path: string, body: unknown): Promise<T> {
+  return api<T>(path, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export function apiDelete<T>(path: string): Promise<T> {
+  return api<T>(path, { method: "DELETE" });
+}
+
+// ── Auth ──────────────────────────────────────────────────────────────────
+export async function authSession(): Promise<{
+  required: boolean;
+  authenticated: boolean;
+}> {
+  return apiGet("/api/auth/session");
+}
+
+export async function login(token: string): Promise<void> {
+  await apiPost("/api/auth/login", { token });
+  setStoredToken(token);
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await apiPost("/api/auth/logout");
+  } finally {
+    setStoredToken("");
+  }
+}
+
+// ── Metadata / settings ───────────────────────────────────────────────────
+export const getMeta = () => apiGet<Meta>("/api/meta");
+export const getSettings = () => apiGet<Settings>("/api/settings");
+export const saveSettings = (patch: Partial<Settings>) =>
+  apiPut<Settings>("/api/settings", patch);
+export const testEndpoint = (url: string, apiKey: string, model: string) =>
+  apiPost<{
+    ok: boolean;
+    message: string;
+    models?: string[];
+    model_available?: boolean;
+    status?: number;
+  }>("/api/settings/test-endpoint", { url, api_key: apiKey, model });
+
+// ── Server ────────────────────────────────────────────────────────────────
+export const getServerStatus = () => apiGet<ServerStatus>("/api/server/status");
+export const getServerLogs = (limit = 3000) =>
+  apiGet<{ logs: string; line_count: number; status: ServerStatus }>(
+    `/api/server/logs?limit=${limit}`,
+  );
+export const clearServerLogs = () => apiDelete<{ ok: boolean; message: string }>("/api/server/logs");
+export const startServer = (body: Record<string, unknown>) =>
+  apiPost<{ ok: boolean; message: string }>("/api/server/start", body);
+export const stopServer = () =>
+  apiPost<{ ok: boolean; message: string }>("/api/server/stop");
+
+// ── Uploads ───────────────────────────────────────────────────────────────
+export async function uploadImages(files: File[]): Promise<UploadItem[]> {
+  const form = new FormData();
+  files.forEach((file) => form.append("files", file, file.name));
+  const res = await api<{ items: UploadItem[] }>("/api/uploads", {
+    method: "POST",
+    body: form,
+  });
+  return res.items;
+}
+
+export const listUploads = () => apiGet<{ items: UploadItem[] }>("/api/uploads");
+export const deleteUpload = (id: string) =>
+  apiDelete<{ ok: boolean }>(`/api/uploads/${id}`);
+
+// ── Batch ─────────────────────────────────────────────────────────────────
+export const listRuns = () => apiGet<{ runs: BatchRun[] }>("/api/batch/runs");
+export const getRun = (id: string) => apiGet<BatchRun>(`/api/batch/runs/${id}`);
+export const startBatch = (body: unknown) =>
+  apiPost<{ run: BatchRun }>("/api/batch/runs", body);
+export const cancelBatch = (id: string) =>
+  apiPost<{ ok: boolean; message: string }>(`/api/batch/runs/${id}/cancel`);
+export const getImageDetail = (runId: string, stem: string, round = "best") =>
+  apiGet<ImageDetail>(
+    `/api/batch/runs/${runId}/images/${encodeURIComponent(stem)}?round=${encodeURIComponent(round)}`,
+  );
+
+// ── Classify ──────────────────────────────────────────────────────────────
+export const classifyRegions = (body: {
+  image_base64: string;
+  regions: { x1: number; y1: number; x2: number; y2: number }[];
+  classes: string;
+  definitions: string;
+  mode: string;
+  confidence: number;
+  padding: number;
+  request_mode: string;
+}) => apiPost<ClassifyResult>("/api/classify/regions", body);
+
+// ── Realtime video ────────────────────────────────────────────────────────
+export async function uploadVideo(file: File, config: unknown): Promise<VideoJob> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("config_json", JSON.stringify(config));
+  const res = await api<{ job: VideoJob }>("/api/realtime/video", {
+    method: "POST",
+    body: form,
+  });
+  return res.job;
+}
+export const getVideoJob = (id: string) =>
+  apiGet<VideoJob>(`/api/realtime/video/${id}`);
+
+// ── SSE ───────────────────────────────────────────────────────────────────
+export function subscribeSse<T = unknown>(
+  path: string,
+  onMessage: (data: T) => void,
+  onError?: (err: Event) => void,
+): () => void {
+  const source = new EventSource(withToken(path), { withCredentials: true });
+  source.onmessage = (event) => {
+    try {
+      onMessage(JSON.parse(event.data) as T);
+    } catch {
+      /* ignore malformed */
+    }
+  };
+  source.onerror = (err) => onError?.(err);
+  return () => source.close();
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────
+export function openRealtimeSocket(): WebSocket {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const url = `${proto}//${window.location.host}/api/realtime/stream`;
+  const token = getStoredToken();
+  return new WebSocket(withToken(url) + (token ? "" : ""));
+}

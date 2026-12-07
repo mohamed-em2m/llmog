@@ -1,0 +1,148 @@
+"""Pydantic request/response schemas for the web API."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+
+# ── Auth ──────────────────────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    token: str = ""
+
+
+# ── Settings ──────────────────────────────────────────────────────────────
+class SettingsPatch(BaseModel):
+    endpoint_mode: Optional[Literal["local", "external"]] = None
+    external: Optional[Dict[str, Any]] = None
+    local: Optional[Dict[str, Any]] = None
+    categories: Optional[Dict[str, Any]] = None
+    pipeline: Optional[Dict[str, Any]] = None
+    draw: Optional[Dict[str, Any]] = None
+    realtime: Optional[Dict[str, Any]] = None
+    preprocessing: Optional[Dict[str, Any]] = None
+    prompts: Optional[Dict[str, Any]] = None
+
+
+class EndpointTestRequest(BaseModel):
+    url: str
+    api_key: str = ""
+    model: str = ""
+
+
+# ── Server ────────────────────────────────────────────────────────────────
+class ServerStartRequest(BaseModel):
+    backend: str = "llama_cpp"
+    model: str = "unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL"
+    host: str = "0.0.0.0"
+    port: int = 8080
+    thinking: bool = False
+    mtp: bool = True
+    ctx_size: int = 10000
+    parallel_slots: int = 1
+    gpu_layers: int = -1
+    kv_cache: str = "q4_0"
+    batch_size: int = 1024
+    ubatch_size: int = 1024
+    image_min_tokens: int = 1024
+    image_max_tokens: int = 4096
+    disable_log: bool = False
+    vllm_tp: int = 1
+    vllm_gpu_util: float = 0.90
+    vllm_max_seq: int = 20000
+
+
+# ── Preprocessing ─────────────────────────────────────────────────────────
+class PreprocessingOptions(BaseModel):
+    enabled: bool = False
+    short_edge: int = 1024
+    pad_square: bool = False
+    contrast_method: str = "clahe"
+    gamma: float = 1.0
+    denoise_method: str = "none"
+    sharpen: bool = False
+    white_balance: bool = False
+    grid_style: str = "Standard Red"
+    grid_step: int = 250
+    grid_line_width: int = 1
+    grid_font_size: int = 0
+    grid_line_color: str = "red"
+    grid_line_color_custom: str = "red"
+    grid_text_color: str = "white"
+    grid_text_color_custom: str = "white"
+    grid_backing_color: str = "black"
+    grid_backing_color_custom: str = "black"
+    som_enabled: bool = False
+    tiling_enabled: bool = False
+    tile_size: int = 512
+    tile_overlap: float = 20
+    crop_verify_enabled: bool = False
+    crop_padding: float = 15
+    send_pixel_bounds: bool = False
+    min_pixels: int = 200704
+    max_pixels: int = 4194304
+    custom_resize_enabled: bool = False
+    custom_resize_width: int = 1024
+    custom_resize_height: int = 1024
+
+
+# ── Batch ─────────────────────────────────────────────────────────────────
+class BatchRunRequest(BaseModel):
+    images: List[str] = Field(default_factory=list, description="Upload IDs")
+    categories: str = ""
+    category_definitions: str = ""
+    category_strategy: Literal["strict", "hybrid", "free"] = "free"
+    max_rounds: int = 1
+    score_threshold: int = 8
+    detector_temp: float = 0.9
+    judge_temp: float = 0.2
+    concurrency: int = 16
+    customize_prompts: bool = False
+    detector_template: str = ""
+    judge_template: str = ""
+    write_yolo_labels: bool = False
+    preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
+
+
+# ── Draw / classify ───────────────────────────────────────────────────────
+class Region(BaseModel):
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+class ClassifyRequest(BaseModel):
+    image_base64: str = Field(description="Data URL or bare base64 image")
+    regions: List[Region] = Field(default_factory=list)
+    classes: str = ""
+    definitions: str = ""
+    mode: Literal["strict", "hybrid", "free"] = "free"
+    confidence: float = 20
+    padding: float = 10
+    request_mode: Literal["sequential", "parallel", "batched"] = "parallel"
+
+
+# ── Realtime ──────────────────────────────────────────────────────────────
+class RealtimeConfig(BaseModel):
+    categories: str = ""
+    definitions: str = ""
+    strategy: Literal["strict", "hybrid", "free"] = "free"
+    tracker: str = "CSRT (TrackerCSRT)"
+    motion_gate: bool = True
+    motion_sensitivity: float = 1.5
+    stale_refresh: float = 3.0
+    detector_temp: float = 0.9
+    same_window: bool = False
+    preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
+
+
+class VideoJobRequest(BaseModel):
+    sampling_interval: float = 1.0
+    categories: str = ""
+    definitions: str = ""
+    strategy: Literal["strict", "hybrid", "free"] = "free"
+    tracker: str = "ByteTrack"
+    detector_temp: float = 0.9
+    preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)

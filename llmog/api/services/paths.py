@@ -1,0 +1,57 @@
+"""Safe path helpers for uploads, runs and video jobs."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from .. import config
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def is_safe_id(value: str) -> bool:
+    return bool(value) and bool(_SAFE_ID.match(value))
+
+
+def resolve_upload(upload_id: str) -> Optional[Path]:
+    """Map an upload id (directory name) to its stored image file."""
+    if not is_safe_id(upload_id):
+        return None
+    folder = config.UPLOAD_DIR / upload_id
+    if not folder.is_dir():
+        return None
+    for child in sorted(folder.iterdir()):
+        if child.is_file() and not child.name.startswith("."):
+            return child
+    return None
+
+
+def new_upload_dir() -> Path:
+    folder = config.UPLOAD_DIR / uuid.uuid4().hex
+    folder.mkdir(parents=True, exist_ok=False)
+    return folder
+
+
+def run_dir(run_id: str) -> Optional[Path]:
+    if not is_safe_id(run_id):
+        return None
+    folder = config.RUNS_DIR / f"run_{run_id}"
+    return folder if folder.is_dir() else None
+
+
+def new_video_job_dir() -> Path:
+    folder = config.VIDEO_JOB_DIR / uuid.uuid4().hex
+    folder.mkdir(parents=True, exist_ok=False)
+    return folder
+
+
+def safe_join(base: Path, *parts: str) -> Optional[Path]:
+    candidate = base.joinpath(*parts).resolve()
+    try:
+        candidate.relative_to(base.resolve())
+    except ValueError:
+        return None
+    return candidate

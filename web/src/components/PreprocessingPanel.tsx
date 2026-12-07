@@ -1,0 +1,324 @@
+import { useState } from "react";
+import { Grid3X3, Layers3, Palette, SlidersHorizontal, Sparkles, Wand2 } from "lucide-react";
+import type { Preprocessing } from "../lib/types";
+import { Collapsible, Field, Select, TextInput, Toggle } from "./ui";
+
+const COLORS = ["red", "lime", "cyan", "yellow", "magenta", "white", "black", "custom"];
+
+function num(value: string, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function PreprocessingPanel({
+  value,
+  onChange,
+}: {
+  value: Preprocessing;
+  onChange: (patch: Partial<Preprocessing>) => void;
+}) {
+  const [openAdvanced, setOpenAdvanced] = useState(false);
+  const set = <K extends keyof Preprocessing>(key: K, v: Preprocessing[K]) =>
+    onChange({ [key]: v } as Partial<Preprocessing>);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div
+        className="rounded-xl border px-3 py-2.5"
+        style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
+      >
+        <Toggle
+          checked={value.enabled}
+          onChange={(enabled) => set("enabled", enabled)}
+          label="Enable preprocessing"
+          hint="Resize, contrast, grid overlay, SoM, tiling and crop verification."
+        />
+      </div>
+
+      {!value.enabled ? (
+        <div className="text-xs" style={{ color: "var(--muted)" }}>
+          Preprocessing is off — the model receives the original image.
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5">
+          <Collapsible
+            title="Resolution & resize"
+            subtitle="Short-edge target, square padding, custom dimensions"
+            defaultOpen
+            right={<SlidersHorizontal size={15} />}
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Target short edge (px)">
+                <TextInput
+                  type="number"
+                  value={value.short_edge}
+                  onChange={(e) => set("short_edge", num(e.target.value, 1024))}
+                />
+              </Field>
+              <Field label="Custom resize width">
+                <TextInput
+                  type="number"
+                  disabled={!value.custom_resize_enabled}
+                  value={value.custom_resize_width}
+                  onChange={(e) => set("custom_resize_width", num(e.target.value, 1024))}
+                />
+              </Field>
+              <Field label="Custom resize height">
+                <TextInput
+                  type="number"
+                  disabled={!value.custom_resize_enabled}
+                  value={value.custom_resize_height}
+                  onChange={(e) => set("custom_resize_height", num(e.target.value, 1024))}
+                />
+              </Field>
+              <div className="flex flex-col justify-end gap-2 pb-1">
+                <Toggle
+                  checked={value.pad_square}
+                  onChange={(v) => set("pad_square", v)}
+                  label="Pad to square"
+                />
+                <Toggle
+                  checked={value.custom_resize_enabled}
+                  onChange={(v) => set("custom_resize_enabled", v)}
+                  label="Use custom resize"
+                />
+              </div>
+            </div>
+          </Collapsible>
+
+          <Collapsible
+            title="Contrast & cleanup"
+            subtitle="CLAHE, gamma, white balance, denoise, sharpen"
+            right={<Wand2 size={15} />}
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Contrast method">
+                <Select
+                  value={value.contrast_method}
+                  onChange={(e) => set("contrast_method", e.target.value)}
+                >
+                  <option value="none">none</option>
+                  <option value="clahe">clahe</option>
+                  <option value="hist_eq">hist_eq</option>
+                  <option value="gamma">gamma</option>
+                </Select>
+              </Field>
+              <Field label="Gamma">
+                <TextInput
+                  type="number"
+                  step="0.05"
+                  value={value.gamma}
+                  onChange={(e) => set("gamma", num(e.target.value, 1))}
+                />
+              </Field>
+              <Field label="Denoise method">
+                <Select
+                  value={value.denoise_method}
+                  onChange={(e) => set("denoise_method", e.target.value)}
+                >
+                  <option value="none">none</option>
+                  <option value="median">median</option>
+                  <option value="bilateral">bilateral</option>
+                  <option value="gaussian">gaussian</option>
+                </Select>
+              </Field>
+              <div className="flex flex-col justify-end gap-2 pb-1">
+                <Toggle
+                  checked={value.white_balance}
+                  onChange={(v) => set("white_balance", v)}
+                  label="Gray-world white balance"
+                />
+                <Toggle
+                  checked={value.sharpen}
+                  onChange={(v) => set("sharpen", v)}
+                  label="Unsharp mask (sharpen)"
+                />
+              </div>
+            </div>
+          </Collapsible>
+
+          <Collapsible
+            title="Coordinate grid"
+            subtitle="Grid style, spacing, line and label colours"
+            right={<Grid3X3 size={15} />}
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Grid style">
+                <Select
+                  value={value.grid_style}
+                  onChange={(e) => set("grid_style", e.target.value)}
+                >
+                  <option value="Standard Red">Standard Red</option>
+                  <option value="standard">standard</option>
+                  <option value="fine">fine</option>
+                  <option value="coarse">coarse</option>
+                </Select>
+              </Field>
+              <Field label="Grid step (px)">
+                <TextInput
+                  type="number"
+                  value={value.grid_step}
+                  onChange={(e) => set("grid_step", num(e.target.value, 250))}
+                />
+              </Field>
+              <Field label="Line thickness (px)">
+                <TextInput
+                  type="number"
+                  value={value.grid_line_width}
+                  onChange={(e) => set("grid_line_width", num(e.target.value, 1))}
+                />
+              </Field>
+              <Field label="Label font size (0 = auto)">
+                <TextInput
+                  type="number"
+                  value={value.grid_font_size}
+                  onChange={(e) => set("grid_font_size", num(e.target.value, 0))}
+                />
+              </Field>
+              <Field label="Line colour">
+                <Select
+                  value={value.grid_line_color}
+                  onChange={(e) => set("grid_line_color", e.target.value)}
+                >
+                  {COLORS.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {value.grid_line_color === "custom" ? (
+                <Field label="Custom line colour">
+                  <TextInput
+                    value={value.grid_line_color_custom}
+                    onChange={(e) => set("grid_line_color_custom", e.target.value)}
+                  />
+                </Field>
+              ) : null}
+              <Field label="Text colour">
+                <Select
+                  value={value.grid_text_color}
+                  onChange={(e) => set("grid_text_color", e.target.value)}
+                >
+                  {COLORS.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {value.grid_text_color === "custom" ? (
+                <Field label="Custom text colour">
+                  <TextInput
+                    value={value.grid_text_color_custom}
+                    onChange={(e) => set("grid_text_color_custom", e.target.value)}
+                  />
+                </Field>
+              ) : null}
+              <Field label="Text backing colour">
+                <Select
+                  value={value.grid_backing_color}
+                  onChange={(e) => set("grid_backing_color", e.target.value)}
+                >
+                  {COLORS.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {value.grid_backing_color === "custom" ? (
+                <Field label="Custom backing colour">
+                  <TextInput
+                    value={value.grid_backing_color_custom}
+                    onChange={(e) => set("grid_backing_color_custom", e.target.value)}
+                  />
+                </Field>
+              ) : null}
+            </div>
+          </Collapsible>
+
+          <Collapsible
+            title="Regions, SoM & tiling"
+            subtitle="Set-of-Mark prompting, tiled detection, crop verification"
+            right={<Layers3 size={15} />}
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <Toggle
+                checked={value.som_enabled}
+                onChange={(v) => set("som_enabled", v)}
+                label="Set-of-Mark prompting"
+              />
+              <Toggle
+                checked={value.tiling_enabled}
+                onChange={(v) => set("tiling_enabled", v)}
+                label="Image tiling"
+              />
+              <Field label="Tile size (px)">
+                <TextInput
+                  type="number"
+                  disabled={!value.tiling_enabled}
+                  value={value.tile_size}
+                  onChange={(e) => set("tile_size", num(e.target.value, 512))}
+                />
+              </Field>
+              <Field label="Tile overlap (%)">
+                <TextInput
+                  type="number"
+                  disabled={!value.tiling_enabled}
+                  value={value.tile_overlap}
+                  onChange={(e) => set("tile_overlap", num(e.target.value, 20))}
+                />
+              </Field>
+              <Toggle
+                checked={value.crop_verify_enabled}
+                onChange={(v) => set("crop_verify_enabled", v)}
+                label="Crop & verify validation"
+              />
+              <Field label="Crop context padding (%)">
+                <TextInput
+                  type="number"
+                  disabled={!value.crop_verify_enabled}
+                  value={value.crop_padding}
+                  onChange={(e) => set("crop_padding", num(e.target.value, 15))}
+                />
+              </Field>
+            </div>
+          </Collapsible>
+
+          <Collapsible
+            title="API pixel bounds"
+            subtitle="Send min_pixels / max_pixels for vision models"
+            right={<Sparkles size={15} />}
+          >
+            <div className="flex flex-col gap-3">
+              <Toggle
+                checked={value.send_pixel_bounds}
+                onChange={(v) => set("send_pixel_bounds", v)}
+                label="Send pixel bounds in API request"
+              />
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="min_pixels">
+                  <TextInput
+                    type="number"
+                    disabled={!value.send_pixel_bounds}
+                    value={value.min_pixels}
+                    onChange={(e) => set("min_pixels", num(e.target.value, 200704))}
+                  />
+                </Field>
+                <Field label="max_pixels">
+                  <TextInput
+                    type="number"
+                    disabled={!value.send_pixel_bounds}
+                    value={value.max_pixels}
+                    onChange={(e) => set("max_pixels", num(e.target.value, 4194304))}
+                  />
+                </Field>
+              </div>
+            </div>
+          </Collapsible>
+        </div>
+      )}
+    </div>
+  );
+}

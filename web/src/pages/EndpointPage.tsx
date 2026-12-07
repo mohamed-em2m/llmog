@@ -1,0 +1,506 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  CheckCircle2,
+  Download,
+  FileText,
+  Globe,
+  Play,
+  RefreshCw,
+  Server as ServerIcon,
+  Square,
+  Trash2,
+  Zap,
+} from "lucide-react";
+import { useApp } from "../state/AppContext";
+import {
+  clearServerLogs,
+  getServerLogs,
+  getServerStatus,
+  startServer,
+  stopServer,
+  testEndpoint,
+} from "../lib/api";
+import type { LocalServerSettings, ServerStatus } from "../lib/types";
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  Collapsible,
+  Field,
+  Segmented,
+  Select,
+  Spinner,
+  TextInput,
+  Toggle,
+} from "../components/ui";
+import { formatDuration, formatTime } from "../lib/format";
+
+const BACKENDS = [
+  { label: "llama.cpp (native binary)", value: "llama_cpp" },
+  { label: "llama-cpp-python (bundled)", value: "llama_cpp_python" },
+  { label: "vLLM (CUDA)", value: "vllm" },
+];
+
+export function EndpointPage() {
+  const { settings, meta, updateSettings, toast } = useApp();
+  const [mode, setMode] = useState<"local" | "external">(settings?.endpoint_mode || "local");
+  const [external, setExternal] = useState(settings?.external);
+  const [local, setLocal] = useState<LocalServerSettings | undefined>(settings?.local);
+  const [status, setStatus] = useState<ServerStatus | null>(null);
+  const [logs, setLogs] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    models?: string[];
+    model_available?: boolean;
+  } | null>(null);
+  const logRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (!settings) return;
+    setMode(settings.endpoint_mode);
+    setExternal(settings.external);
+    setLocal(settings.local);
+  }, [settings]);
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      setStatus(await getServerStatus());
+    } catch {
+      /* off-line */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+    const timer = window.setInterval(refreshStatus, 5000);
+    return () => window.clearInterval(timer);
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    if (!logRef.current) return;
+    logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [logs]);
+
+  const persist = async () => {
+    setSaving(true);
+    try {
+      await updateSettings({
+        endpoint_mode: mode,
+        external: external,
+        local: local as LocalServerSettings,
+      });
+      toast("Endpoint settings saved.", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not save.", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runTest = async () => {
+    if (!external) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = await testEndpoint(external.url, external.api_key, external.model);
+      setTestResult(result);
+    } catch (err) {
+      setTestResult({ ok: false, message: err instanceof Error ? err.message : "Test failed." });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const start = async () => {
+    if (!local) return;
+    setStarting(true);
+    try {
+      const res = await startServer({ ...local, backend: local.backend });
+      toast(res.message, res.ok ? "info" : "error");
+      await refreshStatus();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Start failed.", "error");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const stop = async () => {
+    try {
+      const res = await stopServer();
+      toast(res.message, res.ok ? "info" : "error");
+      await refreshStatus();
+      setLogs("");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Stop failed.", "error");
+    }
+  };
+
+  const loadLogs = async () => {
+    try {
+      const res = await getServerLogs(4000);
+      setLogs(res.logs || "(no log output yet)");
+      setStatus(res.status);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not load logs.", "error");
+    }
+  };
+
+  const clearLogs = async () => {
+    try {
+      await clearServerLogs();
+      setLogs("");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not clear logs.", "error");
+    }
+  };
+
+  const serverTone = status?.healthy ? "ok" : status?.running ? "warn" : "neutral";
+  const serverLabel = status?.healthy ? "Healthy" : status?.running ? "Starting" : "Stopped";
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="grid gap-5 xl:grid-cols-[1.15fr_1fr]">
+        {/* Endpoint mode + external/local */}
+        <div className="flex flex-col gap-5">
+          <Card className="p-5">
+            <CardHeader
+              icon={<Globe size={18} />}
+              title="Inference endpoint"
+              subtitle="Choose a local VLM server or any OpenAI-compatible API."
+            />
+            <div className="mt-4">
+              <Segmented
+                value={mode}
+                onChange={(next) => setMode(next)}
+                options={[
+                  { value: "local", label: "Local server" },
+                  { value: "external", label: "External API" },
+                ]}
+              />
+            </div>
+
+            {mode === "external" ? (
+              <div className="mt-4 flex flex-col gap-3">
+                <Field label="Base URL" hint="Include /v1 if your provider expects it.">
+                  <TextInput
+                    value={external?.url || ""}
+                    placeholder="https://api.openai.com/v1"
+                    onChange={(e) =>
+                      setExternal((prev) => ({ ...(prev || { url: "", api_key: "", model: "" }), url: e.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="API key" hint="Stored locally in .web_data/settings.json; masked on reload.">
+                  <TextInput
+                    type="password"
+                    value={external?.api_key || ""}
+                    placeholder="sk-…"
+                    onChange={(e) =>
+                      setExternal((prev) => ({ ...(prev || { url: "", api_key: "", model: "" }), api_key: e.target.value }))
+                    }
+                  />
+                </Field>
+                <Field label="Model name">
+                  <TextInput
+                    value={external?.model || ""}
+                    placeholder="gpt-4.1 · qwen2.5-vl · gemini-2.5-pro"
+                    onChange={(e) =>
+                      setExternal((prev) => ({ ...(prev || { url: "", api_key: "", model: "" }), model: e.target.value }))
+                    }
+                  />
+                </Field>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="ghost" onClick={runTest} loading={testing}>
+                    <Zap size={15} /> Test connection
+                  </Button>
+                  {testResult ? (
+                    <Badge tone={testResult.ok ? "ok" : "danger"}>
+                      {testResult.ok ? <CheckCircle2 size={12} /> : null}
+                      {testResult.message}
+                    </Badge>
+                  ) : null}
+                </div>
+                {testResult?.ok && testResult.models?.length ? (
+                  <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                    Models: {testResult.models.slice(0, 6).join(", ")}
+                    {testResult.models.length > 6 ? "…" : ""}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={serverTone as "ok" | "warn" | "neutral"}>
+                    <ServerIcon size={12} /> {serverLabel}
+                  </Badge>
+                  {status?.pid ? <span className="chip">pid {status.pid}</span> : null}
+                  {status?.port ? <span className="chip">:{status.port}</span> : null}
+                  {status?.uptime_s ? <span className="chip">up {formatDuration(status.uptime_s)}</span> : null}
+                  {status?.health_latency_ms ? (
+                    <span className="chip">{status.health_latency_ms.toFixed(0)}ms</span>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button onClick={start} loading={starting} disabled={!!status?.healthy}>
+                    <Play size={15} /> Start server
+                  </Button>
+                  <Button variant="ghost" onClick={stop} disabled={!status?.running}>
+                    <Square size={14} /> Stop
+                  </Button>
+                  <Button variant="ghost" onClick={refreshStatus}>
+                    <RefreshCw size={14} /> Refresh
+                  </Button>
+                  <Button variant="ghost" onClick={loadLogs}>
+                    <FileText size={14} /> Logs
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-between gap-3 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+                Endpoint choice applies to every tab (batch, draw, real-time).
+              </div>
+              <Button onClick={persist} loading={saving}>
+                Save settings
+              </Button>
+            </div>
+          </Card>
+
+          {mode === "local" && local ? (
+            <Card className="p-5">
+              <CardHeader
+                icon={<ServerIcon size={18} />}
+                title="Local server launch options"
+                subtitle="Mirrors the Gradio Model/Endpoint tab defaults."
+              />
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <Field label="Backend">
+                  <Select value={local.backend} onChange={(e) => setLocal({ ...local, backend: e.target.value })}>
+                    {BACKENDS.map((b) => (
+                      <option key={b.value} value={b.value}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Port">
+                  <TextInput
+                    type="number"
+                    value={local.port}
+                    onChange={(e) => setLocal({ ...local, port: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Model (HF repo / GGUF)">
+                  <TextInput value={local.model} onChange={(e) => setLocal({ ...local, model: e.target.value })} />
+                </Field>
+                <Field label="Preset">
+                  <Select
+                    value={local.preset}
+                    onChange={(e) => setLocal({ ...local, preset: e.target.value })}
+                  >
+                    {(meta?.model_presets || []).map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+
+              <div className="mt-3">
+                <Collapsible title="Runtime tuning" subtitle="Context, GPU layers, KV cache, batching, image tokens">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Host">
+                      <TextInput value={local.host} onChange={(e) => setLocal({ ...local, host: e.target.value })} />
+                    </Field>
+                    <Field label="Context size">
+                      <TextInput
+                        type="number"
+                        value={local.ctx_size}
+                        onChange={(e) => setLocal({ ...local, ctx_size: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="GPU layers (-1 = all)">
+                      <TextInput
+                        type="number"
+                        value={local.gpu_layers}
+                        onChange={(e) => setLocal({ ...local, gpu_layers: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Parallel slots">
+                      <TextInput
+                        type="number"
+                        value={local.parallel_slots}
+                        onChange={(e) => setLocal({ ...local, parallel_slots: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="KV cache type">
+                      <Select
+                        value={local.kv_cache}
+                        onChange={(e) => setLocal({ ...local, kv_cache: e.target.value })}
+                      >
+                        {(meta?.kv_cache_types || ["q4_0"]).map((type) => (
+                          <option key={type} value={type}>
+                            {type}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Batch size">
+                      <TextInput
+                        type="number"
+                        value={local.batch_size}
+                        onChange={(e) => setLocal({ ...local, batch_size: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="UBatch size">
+                      <TextInput
+                        type="number"
+                        value={local.ubatch_size}
+                        onChange={(e) => setLocal({ ...local, ubatch_size: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Image min tokens">
+                      <TextInput
+                        type="number"
+                        value={local.image_min_tokens}
+                        onChange={(e) => setLocal({ ...local, image_min_tokens: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Image max tokens">
+                      <TextInput
+                        type="number"
+                        value={local.image_max_tokens}
+                        onChange={(e) => setLocal({ ...local, image_max_tokens: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="vLLM tensor parallel">
+                      <TextInput
+                        type="number"
+                        value={local.vllm_tp}
+                        onChange={(e) => setLocal({ ...local, vllm_tp: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="vLLM GPU utilisation">
+                      <TextInput
+                        type="number"
+                        step="0.05"
+                        value={local.vllm_gpu_util}
+                        onChange={(e) => setLocal({ ...local, vllm_gpu_util: Number(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="vLLM max sequences">
+                      <TextInput
+                        type="number"
+                        value={local.vllm_max_seq}
+                        onChange={(e) => setLocal({ ...local, vllm_max_seq: Number(e.target.value) })}
+                      />
+                    </Field>
+                  </div>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                    <Toggle
+                      checked={local.thinking}
+                      onChange={(v) => setLocal({ ...local, thinking: v })}
+                      label="Thinking mode"
+                    />
+                    <Toggle checked={local.mtp} onChange={(v) => setLocal({ ...local, mtp: v })} label="MTP" />
+                    <Toggle
+                      checked={local.disable_log}
+                      onChange={(v) => setLocal({ ...local, disable_log: v })}
+                      label="Disable log"
+                    />
+                  </div>
+                </Collapsible>
+              </div>
+            </Card>
+          ) : null}
+        </div>
+
+        {/* Live server panel */}
+        <div className="flex flex-col gap-5">
+          <Card className="p-5">
+            <CardHeader
+              icon={<Activity size={18} />}
+              title="Server status"
+              subtitle={status?.url ? status.url : "No active server process"}
+              actions={
+                <Badge tone={serverTone as "ok" | "warn" | "neutral"}>
+                  {serverLabel}
+                </Badge>
+              }
+            />
+            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <div className="label">Model</div>
+                <div className="truncate font-semibold" style={{ color: "var(--text)" }}>
+                  {status?.model || local?.model || "—"}
+                </div>
+              </div>
+              <div>
+                <div className="label">Started</div>
+                <div className="font-semibold" style={{ color: "var(--text)" }}>
+                  {status?.uptime_s ? `${formatDuration(status.uptime_s)} ago` : "—"}
+                </div>
+              </div>
+              <div>
+                <div className="label">Log lines</div>
+                <div className="font-semibold" style={{ color: "var(--text)" }}>
+                  {status?.log_lines ?? 0}
+                </div>
+              </div>
+              <div>
+                <div className="label">Health latency</div>
+                <div className="font-semibold" style={{ color: "var(--text)" }}>
+                  {status?.health_latency_ms ? `${status.health_latency_ms.toFixed(0)} ms` : "—"}
+                </div>
+              </div>
+            </div>
+            {status?.start?.messages?.length ? (
+              <div className="mt-4 flex flex-col gap-1.5">
+                {status.start.messages.slice(-4).map((msg, i) => (
+                  <div key={i} className="text-[11px]" style={{ color: "var(--muted)" }}>
+                    <span className="font-semibold">{formatTime(msg.ts)}</span> · {msg.text}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </Card>
+
+          <Card className="flex min-h-0 flex-1 flex-col p-5">
+            <CardHeader
+              icon={<FileText size={18} />}
+              title="Server logs"
+              subtitle="Live tail from the local VLM process"
+              actions={
+                <div className="flex items-center gap-1.5">
+                  <Button variant="ghost" onClick={loadLogs} className="!px-2 !py-1 text-xs">
+                    <Download size={13} /> Load
+                  </Button>
+                  <Button variant="ghost" onClick={clearLogs} className="!px-2 !py-1 text-xs">
+                    <Trash2 size={13} /> Clear
+                  </Button>
+                </div>
+              }
+            />
+            <pre
+              ref={logRef}
+              className="code-block scroll-thin mt-3 max-h-[340px] min-h-[180px] whitespace-pre-wrap"
+            >
+              {logs || "Load logs once the server has started."}
+            </pre>
+          </Card>
+
+          {!settings ? <Spinner label="Loading settings…" /> : null}
+        </div>
+      </div>
+    </div>
+  );
+}

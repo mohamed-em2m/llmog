@@ -16,6 +16,7 @@ Interactive test console for assessing Vision-Language Models (VLMs) on object d
 | `uv run auto-annotation` | `auto_annotation:main` | Shortcut for `llmog --task auto_label` (batch YOLO relabeling from a `data.yaml`) |
 | `uv run classify-cli` | `image_classification:main` | Shortcut for `llmog --task classify` (whole-image single/multi/top_k) |
 | `uv run detection-gui` | `interface.gui:main` | Launch Gradio console (`app_builder.build_app()`) |
+| `uv run detection-web` | `api.main:main` | Launch React console + FastAPI backend (serves `web/dist`) |
 
 Single source of truth for CLI flags: `llmog/schemes/argument.py:PipelineConfig` (pydantic v2). `llmog/main.py:build_parser` mirrors every field onto `argparse`; `parse_args()` overlays optional `--config <yaml>` and constructs validated `PipelineConfig`.
 
@@ -26,6 +27,24 @@ Single source of truth for CLI flags: `llmog/schemes/argument.py:PipelineConfig`
 - `llmog/free_detection/` — Detector/Judge pipeline package
 - `llmog/free_detection/agent/` — LangGraph nodes (`preprocess`, `detector`, `crop_verify`, `judge`, `loop`, `finalize`), `pipeline.py`, `state.py`, `visuals.py`, `client_utils.py` (429-aware retry)
 - `llmog/detection_viewer/` — New `DetectionViewer` (gr.HTML) – `__init__.py`, `static/template.html|style.css|script.js`, `py.typed` – client-side canvas, WebP cache with dedup (`_WEBP_URL_CACHE`)
+- `llmog/api/` — FastAPI backend for the React console (`detection-web`)
+  - `main.py` — App factory + SPA serving + `/api` routers + uvicorn entry point
+  - `config.py` — env vars/paths (`LLMOG_WEB_*`), upload limits, `.web_data`
+  - `settings_store.py` — persisted deep-merged UI settings + secret masking + `endpoint_config()`
+  - `security.py` — optional token middleware (cookie / `X-API-Token` / `?token`, WS check)
+  - `schemas.py` — pydantic request models
+  - `routers/` — `meta`, `auth`, `settings`, `server`, `uploads`, `batch`, `classify`, `realtime`
+  - `services/` — `batch_service` (job registry + SSE + disk rehydrate), `classify_service`, `paths`, `media`
+- `web/` — React 19 + TS + Vite + Tailwind SPA (`npm run build` → `web/dist`)
+  - `src/pages/` — Endpoint, Batch, Draw, Prompts, Realtime, RealtimeDraw
+  - `src/components/` — `DetectionViewer` (canvas), `DrawCanvas`, `CategoryPanel`, `PreprocessingPanel`, `PipelinePanel`, `ImageGallery`, `ui`
+  - `src/state/AppContext.tsx` — settings/meta/theme/toasts/auth
+  - `src/lib/api.ts` — typed API client, SSE + WebSocket helpers
+- `scripts/setup_web.sh` — deps + portable Node + cloudflared + token + build
+- `scripts/start_web.sh` — backend + free quick tunnel (named tunnel token supported)
+- `scripts/dev_web.sh` — uvicorn `--reload` + Vite dev server
+- `scripts/fake_vlm.py` — OpenAI-compatible fake VLM for local end-to-end checks
+- `docs/web.md` — console setup, configuration, API and troubleshooting
 - `llmog/auto_annotation/` — Batch YOLO relabeling
   - `batch_api.py` — OpenAI Batch API flow: `collect_batch_requests()` (shuffle→slice→`num_samples`, min-box filter, crop/pad/resize/SoM), `submit_batch_job()` (file/inline/auto styles, `:batch` strip, data-URI guard, public-URL rewrite), `poll_batch_job()` (404/transport tolerance, terminal states), `finalize_batch_job()` (online-path semantics, kept-merge, manifest, checkpoint)
   - `batch_runner.py` — Online path: `read_images_with_labels()` (selection, `ThreadPoolExecutor`, per-batch checkpoint) → `process_one_image()` per image
@@ -74,6 +93,11 @@ Single source of truth for CLI flags: `llmog/schemes/argument.py:PipelineConfig`
 uv sync
 uv run detection-gui
 uv run detection-gui --port 7861 --share
+./scripts/setup_web.sh                 # React console deps/build/token/cloudflared
+./scripts/start_web.sh                 # backend + free Cloudflare quick tunnel
+./scripts/start_web.sh --no-tunnel     # local only
+./scripts/dev_web.sh                   # hot-reload React + FastAPI
+uv run detection-web --port 8000       # backend without the launcher/tunnel
 uv run llmog --task free_detection -i image.jpg -c "person, car, dog"
 uv run llmog --task auto_label --train_image imgs/ --train_label lbls/ --yaml_path data.yaml --model local-model -o ./out
 uv run detection-cli -i image.jpg -c "person, car, dog"
@@ -84,6 +108,7 @@ uv run pytest -q
 ```
 
 ## Important Conventions
+- **React console**: `api.main:app` serves `web/dist` + `/api` from one origin; single source for endpoint/category/preprocessing/prompt settings is `api/settings_store.py`. Batch uses the unchanged `run_batch_detection_gui(..., event_callback=…)` generator over SSE; per-image detail/annotations come from `api/services/batch_service.py` (live cache or `gui_runs/` rehydrate). Classify reuses `make_recls_client`/`extract_regions`/`classify_region(s_batched)`, realtime reuses `process_single_frame`/`process_video_frames`. Keep `web/dist` out of git and rebuild with `cd web && npm run build`.
 - **Prompt templates**: `llmog/prompts/*.md` via DynaPrompt, Jinja `{{ categories_list }}` etc., fallback hardcoded strings. `realtime_detector.md` is concise single-pass (4 steps) for low latency; `detector_agent.md` is full 6-step with `<analysis>`/`<answer>` JSON.
 - **DetectionViewer**: `detection_viewer` is `gr.HTML` with `html_template`/`css_template`/`js_on_load` from `static/`; Python pre-interpolates `${panel_title}`/`${list_height}` to avoid `ReferenceError` on Gradio 6. `postprocess()` expects `(image, annotations)` or `(image, annotations, config)`.
 - **Global endpoint**: `tab_server.py` Radio `endpoint_mode` is single source; `use_external_api_chk`/`ext_api_url`/`ext_api_key`/`ext_model_name` live in `c_srv` and are passed to Batch (`app_builder.py:167`), Draw (`tab_draw.py:1241`), Realtime (`realtime/ui.py:323`) and Real-Time Draw (`tab_realtime_interactive.py:266`). `interface/realtime/state.py:resolve_endpoint()` centralizes `base_url/api_key/model_name`.

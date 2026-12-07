@@ -1,0 +1,672 @@
+"""Batch run orchestration for the web API.
+
+Reuses the exact Gradio batch engine (``run_batch_detection_gui``) so pipeline
+semantics, caching, cancellation and output layout stay identical. Progress is
+observed through an additive ``event_callback`` and fanned out to SSE clients.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from PIL import Image
+
+from .. import config
+from . import media, paths
+
+_DISK_CACHE_LOCK = threading.Lock()
+_DISK_CACHE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_DISK_CACHE_MAX = 4
+
+_JOB_LOCK = threading.RLock()
+_JOBS: "Dict[str, BatchJob]" = {}
+_ACTIVE_ID: Optional[str] = None
+
+
+def _view_image(image: Image.Image) -> Image.Image:
+    img = image.convert("RGB")
+    if max(img.size) > media.MAX_VIEW_EDGE:
+        img = img.copy()
+        img.thumbnail(
+            (media.MAX_VIEW_EDGE, media.MAX_VIEW_EDGE), Image.Resampling.LANCZOS
+        )
+    return img
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+@dataclass
+class BatchJob:
+    id: str
+    request: Dict[str, Any]
+    status: str = "queued"
+    batch_id: str = ""
+    message: str = "Queued."
+    total: int = 0
+    done: int = 0
+    failed: int = 0
+    running: int = 0
+    stems: List[str] = field(default_factory=list)
+    images: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    zip_path: Optional[str] = None
+    logs: str = ""
+    error: Optional[str] = None
+    events: List[Dict[str, Any]] = field(default_factory=list)
+    started_at: float = field(default_factory=time.time)
+    finished_at: Optional[float] = None
+    subscribers: List["queue.Queue[Dict[str, Any]]"] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    thread: Optional[threading.Thread] = None
+    cancelled: bool = False
+
+    # ── snapshot / broadcast ──────────────────────────────────────────────
+    def snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "id": self.id,
+                "batch_id": self.batch_id,
+                "status": self.status,
+                "message": self.message,
+                "total": self.total,
+                "done": self.done,
+                "failed": self.failed,
+                "running": self.running,
+                "stems": list(self.stems),
+                "images": [
+                    {"stem": stem, **self.images.get(stem, {})} for stem in self.stems
+                ],
+                "zip_available": bool(self.zip_path),
+                "logs": self.logs[-8000:],
+                "error": self.error,
+                "started_at": self.started_at,
+                "finished_at": self.finished_at,
+                "events": self.events[-60:],
+            }
+
+    def broadcast(self) -> None:
+        snap = self.snapshot()
+        with self.lock:
+            subscribers = list(self.subscribers)
+        for q in subscribers:
+            try:
+                q.put_nowait(snap)
+            except queue.Full:
+                pass
+
+    def subscribe(self) -> "queue.Queue[Dict[str, Any]]":
+        q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=100)
+        with self.lock:
+            self.subscribers.append(q)
+            q.put_nowait(self.snapshot())
+        return q
+
+    def unsubscribe(self, q: "queue.Queue[Dict[str, Any]]") -> None:
+        with self.lock:
+            try:
+                self.subscribers.remove(q)
+            except ValueError:
+                pass
+
+    # ── state mutation ────────────────────────────────────────────────────
+    def _touch_image(self, stem: str) -> Dict[str, Any]:
+        return self.images.setdefault(
+            stem,
+            {
+                "state": "queued",
+                "rounds_done": 0,
+                "score": None,
+                "detail": "",
+            },
+        )
+
+    def on_event(self, kind: str, payload: Dict[str, Any]) -> None:
+        with self.lock:
+            self.events.append({"type": kind, "ts": time.time(), **payload})
+            if kind == "started":
+                self.batch_id = payload.get("batch_id") or self.batch_id
+                self.total = int(payload.get("total") or 0)
+                self.stems = list(payload.get("stems") or [])
+                for stem in self.stems:
+                    self._touch_image(stem)
+                self.status = "running"
+                self.message = f"Processing {self.total} image(s)…"
+            elif kind == "image":
+                stem = payload.get("stem")
+                if stem:
+                    info = self._touch_image(stem)
+                    info["state"] = payload.get("state", info.get("state"))
+                    if payload.get("score") is not None:
+                        info["score"] = payload.get("score")
+                    if payload.get("rounds_done") is not None:
+                        info["rounds_done"] = payload.get("rounds_done")
+                    if payload.get("error"):
+                        info["detail"] = str(payload["error"])[:200]
+                self._recount()
+            elif kind == "round":
+                stem = payload.get("stem")
+                if stem:
+                    info = self._touch_image(stem)
+                    info["state"] = "running"
+                    info["rounds_done"] = payload.get("round")
+                    info["score"] = payload.get("score")
+                    self.message = (
+                        f"{stem} — round {payload.get('round')} "
+                        f"(score {payload.get('score')}/10)"
+                    )
+                self._recount()
+            elif kind == "terminal":
+                status = payload.get("status", "done")
+                self.status = (
+                    "cancelled"
+                    if status == "cancelled"
+                    else ("error" if status == "error" else "done")
+                )
+                self.message = payload.get("message") or self.message
+                self.zip_path = payload.get("zip_path") or self.zip_path
+                self.error = payload.get("error") or self.error
+                self.finished_at = time.time()
+                if payload.get("done") is not None:
+                    self.done = int(payload["done"])
+                if payload.get("failed") is not None:
+                    self.failed = int(payload["failed"])
+        self.broadcast()
+
+    def _recount(self) -> None:
+        done = sum(
+            1
+            for i in self.images.values()
+            if i.get("state") in ("done", "error", "cancelled")
+        )
+        running = sum(1 for i in self.images.values() if i.get("state") == "running")
+        failed = sum(1 for i in self.images.values() if i.get("state") == "error")
+        self.done = done
+        self.failed = failed
+        self.running = running
+
+
+def _prep_kwargs(prep: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "prep_enabled": bool(prep.get("enabled")),
+        "prep_short_edge": prep.get("short_edge", 1024),
+        "prep_pad_square": bool(prep.get("pad_square")),
+        "prep_contrast_method": prep.get("contrast_method", "none"),
+        "prep_gamma": prep.get("gamma", 1.0),
+        "prep_denoise_method": prep.get("denoise_method", "none"),
+        "prep_sharpen": bool(prep.get("sharpen")),
+        "prep_white_balance": bool(prep.get("white_balance")),
+        "prep_grid_style": prep.get("grid_style", "standard"),
+        "prep_som_enabled": bool(prep.get("som_enabled")),
+        "prep_tiling_enabled": bool(prep.get("tiling_enabled")),
+        "prep_tile_size": prep.get("tile_size", 512),
+        "prep_tile_overlap": prep.get("tile_overlap", 20),
+        "prep_crop_verify_enabled": bool(prep.get("crop_verify_enabled")),
+        "prep_crop_padding": prep.get("crop_padding", 15),
+        "prep_grid_step": prep.get("grid_step", 250),
+        "prep_grid_line_width": prep.get("grid_line_width", 1),
+        "prep_grid_font_size": prep.get("grid_font_size", 0),
+        "prep_grid_line_color": prep.get("grid_line_color", "red"),
+        "prep_grid_line_color_custom": prep.get("grid_line_color_custom", "red"),
+        "prep_grid_text_color": prep.get("grid_text_color", "white"),
+        "prep_grid_text_color_custom": prep.get("grid_text_color_custom", "white"),
+        "prep_grid_backing_color": prep.get("grid_backing_color", "black"),
+        "prep_grid_backing_color_custom": prep.get(
+            "grid_backing_color_custom", "black"
+        ),
+        "prep_send_pixel_bounds": bool(prep.get("send_pixel_bounds")),
+        "prep_min_pixels": prep.get("min_pixels", 200704),
+        "prep_max_pixels": prep.get("max_pixels", 4194304),
+        "prep_custom_resize_enabled": bool(prep.get("custom_resize_enabled")),
+        "prep_custom_resize_width": prep.get("custom_resize_width", 1024),
+        "prep_custom_resize_height": prep.get("custom_resize_height", 1024),
+    }
+
+
+def _runner_args(
+    image_paths: List[str],
+    request: Dict[str, Any],
+    endpoint: Dict[str, Any],
+    callback,
+) -> Dict[str, Any]:
+    prep = request.get("preprocessing") or {}
+    args: Dict[str, Any] = {
+        "image_files": image_paths,
+        "categories_str": request.get("categories", ""),
+        "category_definitions": request.get("category_definitions", ""),
+        "local_server_port": endpoint.get("local_port", 8080),
+        "use_external_api": endpoint.get("use_external_api", False),
+        "ext_api_url": endpoint.get("ext_api_url", ""),
+        "ext_api_key": endpoint.get("ext_api_key", ""),
+        "ext_model_name": endpoint.get("ext_model_name", ""),
+        "max_rounds": int(request.get("max_rounds", 1) or 1),
+        "score_threshold": int(request.get("score_threshold", 8) or 8),
+        "detector_temp": float(request.get("detector_temp", 0.9) or 0.9),
+        "judge_temp": float(request.get("judge_temp", 0.2) or 0.2),
+        "concurrency": int(request.get("concurrency", 16) or 16),
+        "customize_prompts": bool(request.get("customize_prompts")),
+        "detector_template": request.get("detector_template", ""),
+        "judge_template": request.get("judge_template", ""),
+        "write_yolo_labels": bool(request.get("write_yolo_labels")),
+        "category_strategy": request.get("category_strategy", "free"),
+        "event_callback": callback,
+    }
+    args.update(_prep_kwargs(prep))
+    return args
+
+
+def _run_job(job: BatchJob, image_paths: List[str]) -> None:
+    from interface.batch.runner import run_batch_detection_gui
+    from interface.state import state as app_state
+
+    try:
+        gen = run_batch_detection_gui(
+            **_runner_args(
+                image_paths,
+                job.request,
+                job.request.get("_endpoint", {}),
+                job.on_event,
+            )
+        )
+        for value in gen:
+            # value = (status, progress, zip, batch_id, dropdown, logs, table,
+            #          hero_src, hero_viewer, hero_info)
+            try:
+                zip_path = value[2]
+                batch_id = value[3]
+                logs = value[5] if len(value) > 5 else ""
+            except Exception:
+                zip_path, batch_id, logs = None, "", ""
+            with job.lock:
+                if batch_id:
+                    job.batch_id = str(batch_id)
+                if zip_path:
+                    job.zip_path = str(zip_path)
+                if logs:
+                    job.logs = str(logs)
+            job.broadcast()
+        if job.status in ("queued", "running"):
+            with job.lock:
+                if app_state.pipeline_cancel_event.is_set():
+                    job.status = "cancelled"
+                    job.message = "Batch cancelled by user."
+                else:
+                    job.status = "done"
+                    job.message = job.message or "Batch complete."
+                job.finished_at = time.time()
+            job.broadcast()
+    except Exception as exc:  # pragma: no cover - defensive
+        with job.lock:
+            job.status = "error"
+            job.error = str(exc)
+            job.message = f"Batch failed: {exc}"
+            job.finished_at = time.time()
+        job.broadcast()
+    finally:
+        global _ACTIVE_ID
+        with _JOB_LOCK:
+            if _ACTIVE_ID == job.id:
+                _ACTIVE_ID = None
+
+
+def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
+    from .. import settings_store
+
+    if not image_ids:
+        raise ValueError("Select at least one image.")
+    if len(image_ids) > config.MAX_BATCH_IMAGES:
+        raise ValueError(f"Too many images (max {config.MAX_BATCH_IMAGES}).")
+
+    resolved: List[str] = []
+    for upload_id in image_ids:
+        path = paths.resolve_upload(upload_id)
+        if path is None:
+            raise ValueError(f"Upload '{upload_id}' was not found.")
+        resolved.append(str(path))
+
+    with _JOB_LOCK:
+        if (
+            _ACTIVE_ID
+            and _JOBS.get(_ACTIVE_ID)
+            and _JOBS[_ACTIVE_ID].status
+            in (
+                "queued",
+                "running",
+            )
+        ):
+            raise RuntimeError("A batch run is already in progress.")
+        job_id = uuid.uuid4().hex[:12]
+        job = BatchJob(id=job_id, request=dict(request))
+        _JOBS[job_id] = job
+        globals()["_ACTIVE_ID"] = job_id
+
+    job.request["_endpoint"] = settings_store.endpoint_config()
+    job.thread = threading.Thread(
+        target=_run_job, args=(job, resolved), daemon=True, name=f"batch-{job_id}"
+    )
+    job.thread.start()
+    return job
+
+
+def get_job(run_id: str) -> Optional[BatchJob]:
+    with _JOB_LOCK:
+        return _JOBS.get(run_id)
+
+
+def active_job() -> Optional[BatchJob]:
+    with _JOB_LOCK:
+        job = _JOBS.get(_ACTIVE_ID) if _ACTIVE_ID else None
+    if job and job.status in ("queued", "running"):
+        return job
+    return None
+
+
+def cancel_batch(run_id: str) -> Dict[str, Any]:
+    from interface.state import state as app_state
+
+    job = get_job(run_id)
+    if not job or job.status not in ("queued", "running"):
+        return {"ok": False, "message": "No running batch with that id."}
+    job.cancelled = True
+    app_state.pipeline_cancel_event.set()
+    with job.lock:
+        job.message = "Stop requested — finishing in-flight rounds…"
+    job.broadcast()
+    return {"ok": True, "message": "Stop requested."}
+
+
+# ── Disk runs / details ───────────────────────────────────────────────────
+def _disk_stems(folder: Path) -> List[str]:
+    return sorted(
+        child.name
+        for child in folder.iterdir()
+        if child.is_dir() and not child.name.startswith(".")
+    )
+
+
+def _load_disk_run(run_id: str) -> Optional[Dict[str, Any]]:
+    folder = paths.run_dir(run_id)
+    if folder is None:
+        return None
+    meta = _read_json(folder / "web_meta.json", {})
+    stems = _disk_stems(folder)
+    images: Dict[str, Dict[str, Any]] = {}
+    for stem in stems:
+        sd = folder / stem
+        history = _read_json(sd / "history.json", [])
+        best = _read_json(sd / "best_detections.json", [])
+        score = None
+        if history:
+            try:
+                score = max(int(h.get("score", -1)) for h in history)
+            except Exception:
+                score = None
+        images[stem] = {
+            "state": "done" if (sd / "best_detections.json").is_file() else "unknown",
+            "rounds_done": len(history),
+            "score": score,
+            "detail": "",
+            "has_best": (sd / "best_detections.json").is_file(),
+            "detections_count": len(best or []),
+        }
+    return {
+        "id": run_id,
+        "batch_id": run_id,
+        "status": "done",
+        "message": "Completed run loaded from disk.",
+        "total": len(stems),
+        "done": len(stems),
+        "failed": 0,
+        "running": 0,
+        "stems": stems,
+        "images": [{"stem": s, **images[s]} for s in stems],
+        "zip_available": any(folder.parent.glob("batch_results_*.zip")),
+        "logs": "",
+        "error": None,
+        "started_at": folder.stat().st_mtime,
+        "finished_at": folder.stat().st_mtime,
+        "events": [],
+        "meta": meta,
+        "source": "disk",
+    }
+
+
+def run_summary(run_id: str) -> Optional[Dict[str, Any]]:
+    job = get_job(run_id)
+    if job is not None:
+        snap = job.snapshot()
+        snap["source"] = "live"
+        return snap
+    return _load_disk_run(run_id)
+
+
+def list_runs(limit: int = 40) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    with _JOB_LOCK:
+        jobs = list(_JOBS.values())
+    for job in jobs:
+        if job.status in ("queued", "running") or job.finished_at:
+            snap = job.snapshot()
+            snap["source"] = "live"
+            items.append(snap)
+    seen = {item["id"] for item in items}
+    if config.RUNS_DIR.is_dir():
+        folders = sorted(
+            (p for p in config.RUNS_DIR.glob("run_*") if p.is_dir()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for folder in folders:
+            run_id = folder.name[len("run_") :]
+            if run_id in seen:
+                continue
+            meta = _read_json(folder / "web_meta.json", {})
+            stems = _disk_stems(folder)
+            items.append(
+                {
+                    "id": run_id,
+                    "batch_id": run_id,
+                    "status": "done",
+                    "message": meta.get("message", "Completed run loaded from disk."),
+                    "total": len(stems),
+                    "done": len(stems),
+                    "failed": 0,
+                    "running": 0,
+                    "zip_available": any(folder.parent.glob("batch_results_*.zip")),
+                    "started_at": meta.get("created_at") or folder.stat().st_mtime,
+                    "finished_at": folder.stat().st_mtime,
+                    "source": "disk",
+                }
+            )
+            if len(items) >= limit:
+                break
+    items.sort(
+        key=lambda i: i.get("finished_at") or i.get("started_at") or 0, reverse=True
+    )
+    return items[:limit]
+
+
+def _image_payload(run_id: str, stem: str) -> Optional[Dict[str, Any]]:
+    """Return view image + rounds + grid config for a run image."""
+    job = get_job(run_id)
+    if job is not None and job.batch_id:
+        from interface.state import _cache_get
+
+        cache = _cache_get(job.batch_id)
+        entry = cache.get(stem) if cache else None
+        if entry:
+            image = _view_image(entry.get("raw_original"))
+            rounds = entry.get("rounds") or []
+            grid_cfg = entry.get("_grid_config") or {}
+            detections = entry.get("detections") or []
+            return {
+                "image": image,
+                "rounds": rounds,
+                "detections": detections,
+                "grid": grid_cfg,
+                "meta": job.request,
+            }
+
+    folder = paths.run_dir(run_id)
+    if folder is None:
+        return None
+    stem_dir = folder / stem
+    if not stem_dir.is_dir():
+        return None
+    original = _find_original(stem_dir)
+    if original is None:
+        return None
+    try:
+        image = _view_image(Image.open(original))
+    except Exception:
+        return None
+    history = _read_json(stem_dir / "history.json", [])
+    rounds = []
+    for h in history or []:
+        rounds.append(
+            {
+                "round": h.get("round"),
+                "score": h.get("score"),
+                "feedback": h.get("feedback"),
+                "raw_text": h.get("raw_detector_output") or h.get("raw_text"),
+                "parse_error": h.get("parse_error"),
+                "detections": h.get("detections") or [],
+            }
+        )
+    detections = _read_json(stem_dir / "best_detections.json", [])
+    meta = _read_json(folder / "web_meta.json", {})
+    return {
+        "image": image,
+        "rounds": rounds,
+        "detections": detections,
+        "grid": meta.get("grid") or {},
+        "meta": meta,
+    }
+
+
+def _find_original(stem_dir: Path) -> Optional[Path]:
+    for child in stem_dir.iterdir():
+        if child.is_file() and child.stem == "original":
+            return child
+    return None
+
+
+def image_detail(
+    run_id: str, stem: str, round_selector: str = "best"
+) -> Optional[Dict[str, Any]]:
+    payload = _image_payload(run_id, stem)
+    if payload is None:
+        return None
+    image: Image.Image = payload["image"]
+    rounds = payload["rounds"]
+    detections = payload["detections"]
+
+    # Pick requested round's detections
+    selected = None
+    if rounds:
+        if round_selector and round_selector not in ("best", ""):
+            try:
+                want = int(round_selector)
+                selected = next((r for r in rounds if r.get("round") == want), None)
+            except ValueError:
+                selected = None
+        if selected is None:
+            selected = max(rounds, key=lambda r: r.get("score", -1))
+        dets = selected.get("detections") or detections
+    else:
+        dets = detections
+
+    from interface.viewer_utils import pipeline_detections_to_annotations
+
+    w, h = image.size
+    annotations = pipeline_detections_to_annotations(dets or [], (w, h))
+
+    return {
+        "stem": stem,
+        "width": w,
+        "height": h,
+        "annotations": annotations,
+        "detections_count": len(dets or []),
+        "selected_round": (
+            selected.get("round")
+            if selected
+            else (rounds[-1].get("round") if rounds else None)
+        ),
+        "rounds": [
+            {
+                "round": r.get("round"),
+                "score": r.get("score"),
+                "feedback": r.get("feedback"),
+                "raw_text": r.get("raw_text"),
+                "parse_error": r.get("parse_error"),
+                "detections_count": len(r.get("detections") or []),
+            }
+            for r in rounds
+        ],
+        "status": _image_status(run_id, stem),
+        "image_url": f"/api/batch/runs/{run_id}/images/{stem}/source?round={round_selector}",
+    }
+
+
+def _image_status(run_id: str, stem: str) -> Dict[str, Any]:
+    job = get_job(run_id)
+    if job is not None:
+        with job.lock:
+            return dict(job.images.get(stem, {}))
+    folder = paths.run_dir(run_id)
+    if folder is not None:
+        sd = folder / stem
+        history = _read_json(sd / "history.json", [])
+        score = None
+        if history:
+            try:
+                score = max(int(h.get("score", -1)) for h in history)
+            except Exception:
+                score = None
+        return {
+            "state": "done" if (sd / "best_detections.json").is_file() else "unknown",
+            "rounds_done": len(history),
+            "score": score,
+        }
+    return {}
+
+
+def image_bytes(
+    run_id: str, stem: str, grid: bool = False, round_selector: str = "best"
+) -> Optional[bytes]:
+    payload = _image_payload(run_id, stem)
+    if payload is None:
+        return None
+    image: Image.Image = payload["image"]
+    if grid:
+        try:
+            image = media.grid_image(image, payload.get("grid") or {})
+        except Exception:
+            pass
+    return media.pil_to_jpeg_bytes(image, max_edge=media.MAX_VIEW_EDGE)
+
+
+def zip_path_for(run_id: str) -> Optional[Path]:
+    job = get_job(run_id)
+    if job is not None and job.zip_path:
+        candidate = Path(job.zip_path)
+        if candidate.is_file():
+            return candidate
+    folder = paths.run_dir(run_id)
+    if folder is None:
+        return None
+    zips = sorted(
+        folder.parent.glob("batch_results_*.zip"), key=lambda p: p.stat().st_mtime
+    )
+    return zips[-1] if zips else None

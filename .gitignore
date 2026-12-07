@@ -86,3 +86,14 @@ firestore-service-account.json
 
 # Ignore dynaconf secret files
 .secrets.*
+
+# ── React web console ────────────────────────────────────────────────────
+web/node_modules/
+web/dist/
+.web_data/
+.web_logs/
+.cloudflared/
+*.log
+
+.tools/
+.bin/

@@ -154,7 +154,23 @@ def run_batch_detection_gui(
     prep_custom_resize_height,
     write_yolo_labels: bool = False,
     category_strategy: str = "strict",
+    event_callback: Optional[Any] = None,
 ):
+    """Run the detector/judge pipeline across uploaded images.
+
+    ``event_callback`` is an optional structured-progress hook used by the web
+    API. It receives ``(kind: str, payload: dict)`` and never alters the Gradio
+    yields or behaviour. Existing callers omit it and are unaffected.
+    """
+
+    def _emit(kind: str, **payload: Any) -> None:
+        if event_callback is None:
+            return
+        try:
+            event_callback(kind, payload)
+        except Exception:  # pragma: no cover - observer must never break the run
+            logger.debug("event_callback raised", exc_info=True)
+
     state.pipeline_cancel_event.clear()
 
     _HERO_EMPTY_HTML = '<div class="hero-empty">No results yet — run batch to see a large live preview here.</div>'
@@ -394,6 +410,13 @@ def run_batch_detection_gui(
 
     total_imgs = len(image_paths)
     pinned_stem = stem_order[0] if stem_order else ""
+    _emit(
+        "started",
+        batch_id=batch_id,
+        total=total_imgs,
+        run_dir=str(run_dir),
+        stems=stem_order,
+    )
 
     # Pre-cache image 0 for immediate stable preview
     initial_preview = None
@@ -592,6 +615,7 @@ def run_batch_detection_gui(
                 status_msg = (
                     f"Processing queue ({finished_count}/{total_imgs} finished)"
                 )
+                _emit("image", stem=stem, state="running")
 
             elif tag == "round":
                 stem, r_res, _r_img = msg[1], msg[2], msg[3]
@@ -611,12 +635,28 @@ def run_batch_detection_gui(
                 image_status[stem]["rounds_done"] = r_res.round
                 image_status[stem]["score"] = r_res.score
                 status_msg = f"{stem} — round {r_res.round} (Score: {r_res.score}/10)"
+                _emit(
+                    "round",
+                    stem=stem,
+                    round=r_res.round,
+                    score=r_res.score,
+                    detections=r_res.detections,
+                    feedback=r_res.feedback,
+                    parse_error=r_res.parse_error,
+                )
 
             elif tag == "finish_image":
                 stem = msg[1]
                 finished_count += 1
                 image_status[stem]["state"] = "done"
                 status_msg = f"{stem} completed ({finished_count}/{total_imgs})"
+                _emit(
+                    "image",
+                    stem=stem,
+                    state="done",
+                    score=image_status[stem].get("score"),
+                    rounds_done=image_status[stem].get("rounds_done", 0),
+                )
 
             elif tag == "image_error":
                 stem, err = msg[1], msg[2]
@@ -626,18 +666,21 @@ def run_batch_detection_gui(
                     image_status[stem]["state"] = "error"
                     image_status[stem]["detail"] = err[:200]
                 status_msg = f"{stem} failed — {err[:140]}"
+                _emit("image", stem=stem, state="error", error=str(err))
 
             elif tag == "image_cancelled":
                 stem = msg[1]
                 if stem in image_status:
                     image_status[stem]["state"] = "cancelled"
                 status_msg = f"{stem} cancelled."
+                _emit("image", stem=stem, state="cancelled")
 
             elif tag == "image_skipped":
                 stem = msg[1]
                 if stem in image_status:
                     image_status[stem]["state"] = "cancelled"
                 status_msg = "Skipping remaining images."
+                _emit("image", stem=stem, state="cancelled")
 
             elif tag == "done":
                 zip_path = msg[1]
@@ -664,6 +707,14 @@ def run_batch_detection_gui(
                     _hv,
                     _hi,
                 )
+                _emit(
+                    "terminal",
+                    status="done",
+                    message=f"Batch complete — {ok_n}/{total_imgs} images succeeded",
+                    zip_path=str(zip_path),
+                    done=max(ok_n, 0),
+                    failed=errored_count,
+                )
                 is_terminal = True
 
             elif tag == "cancelled":
@@ -688,6 +739,13 @@ def run_batch_detection_gui(
                     _hv,
                     _hi,
                 )
+                _emit(
+                    "terminal",
+                    status="cancelled",
+                    message="Batch cancelled by user.",
+                    done=_d,
+                    failed=_f,
+                )
                 is_terminal = True
 
             elif tag == "error":
@@ -705,6 +763,12 @@ def run_batch_detection_gui(
                     _hs,
                     _hv,
                     _hi,
+                )
+                _emit(
+                    "terminal",
+                    status="error",
+                    message=f"Pipeline failed — {err_msg[:140]}",
+                    error=err_msg,
                 )
                 is_terminal = True
 
