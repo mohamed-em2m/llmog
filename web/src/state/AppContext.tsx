@@ -24,6 +24,9 @@ interface Toast {
   kind: ToastKind;
 }
 
+export type ThemeId = "light" | "dark" | "terminal" | "midnight";
+const THEME_ORDER: ThemeId[] = ["light", "dark", "terminal", "midnight"];
+
 interface AppContextValue {
   settings: Settings | null;
   meta: Meta | null;
@@ -31,7 +34,8 @@ interface AppContextValue {
   error: string | null;
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   reloadSettings: () => Promise<void>;
-  theme: "light" | "dark";
+  theme: ThemeId;
+  setTheme: (theme: ThemeId) => void;
   toggleTheme: () => void;
   toasts: Toast[];
   toast: (message: string, kind?: ToastKind) => void;
@@ -66,9 +70,10 @@ export function AppProvider({
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(1);
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
+  const [theme, setTheme] = useState<ThemeId>(() => {
     try {
-      return (localStorage.getItem("llmog.theme") as "light" | "dark") || "light";
+      const saved = localStorage.getItem("llmog.theme") as ThemeId | null;
+      return saved && THEME_ORDER.includes(saved) ? saved : "light";
     } catch {
       return "light";
     }
@@ -76,8 +81,8 @@ export function AppProvider({
 
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle("dark", theme === "dark");
-    root.classList.toggle("light", theme !== "dark");
+    root.classList.remove("light", "dark", "terminal", "midnight");
+    root.classList.add(theme);
     try {
       localStorage.setItem("llmog.theme", theme);
     } catch {
@@ -129,7 +134,10 @@ export function AppProvider({
   );
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+    setTheme((prev) => {
+      const idx = THEME_ORDER.indexOf(prev);
+      return THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+    });
   }, []);
 
   const value = useMemo<AppContextValue>(
@@ -141,6 +149,7 @@ export function AppProvider({
       updateSettings,
       reloadSettings,
       theme,
+      setTheme,
       toggleTheme,
       toasts,
       toast,
@@ -157,6 +166,7 @@ export function AppProvider({
       updateSettings,
       reloadSettings,
       theme,
+      setTheme,
       toggleTheme,
       toasts,
       toast,

@@ -128,7 +128,13 @@ export function Layout() {
       <div className="divider" />
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
-          {theme === "dark" ? "Warm dark" : "Warm light"}
+          {theme === "dark"
+            ? "Warm dark"
+            : theme === "terminal"
+              ? "Terminal"
+              : theme === "midnight"
+                ? "Midnight"
+                : "Warm light"}
         </span>
         <div className="flex items-center gap-1.5">
           <IconButton onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme">
