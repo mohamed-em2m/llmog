@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import copy
-
-from fastapi.testclient import TestClient
-from PIL import Image
+import subprocess
+import sys
+from pathlib import Path
 
 from api import config, settings_store
 from api.main import app
 from api.routers import server as server_router
 from api.services import batch_service
+from fastapi.testclient import TestClient
+from PIL import Image
 
 
 def test_server_events_returns_terminal_snapshot_and_closes(monkeypatch):
@@ -80,6 +82,24 @@ def test_public_url_reads_tunnel_file_and_env_override(tmp_path, monkeypatch):
     url_file.unlink()
     monkeypatch.delenv("LLMOG_PUBLIC_URL")
     assert config.public_url() == ""
+
+
+def test_interface_package_does_not_eagerly_import_app_builder():
+    code = (
+        "import sys; sys.path.insert(0, 'llmog'); "
+        "import interface.state; "
+        "assert 'interface.app_builder' not in sys.modules; "
+        "from interface import build_app; "
+        "assert callable(build_app)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_tunnel_endpoint_reports_public_url(monkeypatch):
