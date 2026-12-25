@@ -185,6 +185,7 @@ export interface UploadItem {
   height: number;
   url: string;
   thumb_url: string;
+  source?: { type?: string; [key: string]: unknown };
 }
 
 export interface ImportSkipped {

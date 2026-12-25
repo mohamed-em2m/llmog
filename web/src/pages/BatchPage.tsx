@@ -42,6 +42,7 @@ import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
 import {
   ImageGallery,
   type DatasetImportInput,
+  type ImportNote,
 } from "../components/ImageGallery";
 import { PipelinePanel } from "../components/PipelinePanel";
 import { PreprocessingPanel } from "../components/PreprocessingPanel";
@@ -158,10 +159,7 @@ export function BatchPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [uploading, setUploading] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [importNote, setImportNote] = useState<{
-    tone: "ok" | "warn" | "danger";
-    text: string;
-  } | null>(null);
+  const [importNote, setImportNote] = useState<ImportNote | null>(null);
 
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [pipeline, setPipeline] = useState<PipelineSettings | null>(null);
@@ -494,7 +492,8 @@ export function BatchPage() {
         source: input.source,
         source_type: "auto",
         provider: input.provider,
-        recursive: true,
+        recursive: input.recursive ?? true,
+        max_items: input.maxItems,
         version: input.version || undefined,
         format: input.format || undefined,
         revision: input.revision || undefined,
@@ -505,7 +504,11 @@ export function BatchPage() {
       });
       addItems(result.items, true);
       const warn = result.skipped_count > 0 || result.truncated;
-      setImportNote({ tone: warn ? "warn" : "ok", text: summarizeImport(result) });
+      setImportNote({
+        tone: warn ? "warn" : "ok",
+        text: summarizeImport(result),
+        result,
+      });
       if (input.saveCredentials && input.token.trim()) {
         void reloadSettings();
       }
@@ -771,6 +774,7 @@ export function BatchPage() {
                 importing={importing}
                 importNote={importNote}
                 maxImportMb={meta.limits.max_import_mb}
+                maxImportFiles={meta.limits.max_import_files}
                 allowLocalImport={meta.limits.allow_local_import}
                 providerMeta={meta.dataset_providers}
               />

@@ -88,6 +88,7 @@ def test_upload_preserves_original_name_and_metadata(isolated):
         assert item["name"] == "folder/cat.png"
         listed = client.get("/api/uploads").json()["items"]
         assert listed[0]["name"] == "folder/cat.png"
+        assert listed[0]["source"]["type"] == "upload"
         meta = (Path(isolated["uploads"]) / item["id"] / "meta.json").read_text()
         assert '"sha256"' in meta and "cat.png" in meta
 
@@ -122,6 +123,9 @@ def test_import_local_folder_recursive_skips_bad_and_duplicates(isolated):
         assert data["imported"] == 2
         names = sorted(item["name"] for item in data["items"])
         assert names == ["a.png", "sub/b.jpg"]
+        assert all(item["source"]["type"] == "path" for item in data["items"])
+        listed = client.get("/api/uploads").json()["items"]
+        assert {item["source"]["type"] for item in listed} == {"path"}
         assert data["skipped_count"] == 1
         assert data["skipped"][0]["name"] == "broken.png"
         assert data["truncated"] is False

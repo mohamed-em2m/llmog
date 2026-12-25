@@ -85,7 +85,12 @@ def _stored_filename(display_name: str, fmt: str) -> str:
     return candidate
 
 
-def _item(upload_id: str, display_name: str, image: Image.Image) -> dict[str, Any]:
+def _item(
+    upload_id: str,
+    display_name: str,
+    image: Image.Image,
+    source: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return {
         "id": upload_id,
         "name": display_name,
@@ -93,6 +98,7 @@ def _item(upload_id: str, display_name: str, image: Image.Image) -> dict[str, An
         "height": image.size[1],
         "url": f"/api/uploads/{upload_id}/source",
         "thumb_url": f"/api/uploads/{upload_id}/thumb",
+        "source": source or {},
     }
 
 
@@ -123,7 +129,7 @@ def store_image_bytes(
     (folder / paths.UPLOAD_META).write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    return _item(upload_id, display_name, image)
+    return _item(upload_id, display_name, image, source)
 
 
 def item_for_folder(folder: Path) -> dict[str, Any] | None:
@@ -145,6 +151,7 @@ def item_for_folder(folder: Path) -> dict[str, Any] | None:
     except Exception:
         return None
     display_name = str(meta.get("name") or source.name)
+    meta_source = meta.get("source")
     return {
         "id": folder.name,
         "name": display_name,
@@ -152,6 +159,7 @@ def item_for_folder(folder: Path) -> dict[str, Any] | None:
         "height": int(meta.get("height") or height),
         "url": f"/api/uploads/{folder.name}/source",
         "thumb_url": f"/api/uploads/{folder.name}/thumb",
+        "source": meta_source if isinstance(meta_source, dict) else {},
     }
 
 
