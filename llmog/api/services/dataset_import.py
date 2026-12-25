@@ -27,11 +27,20 @@ _MAX_REDIRECTS = 5
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
+class DownloadError(ValueError):
+    """A network/download failure with an optional HTTP status code."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 @dataclass
 class ImportOutcome:
     source: str
     source_type: str
     limit: int
+    provider: str = ""
     items: list[dict[str, Any]] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
     total_scanned: int = 0
@@ -42,9 +51,7 @@ class ImportOutcome:
         if not self.seen_hashes:
             self.seen_hashes = upload_store.existing_hashes()
 
-    def add_bytes(
-        self, data: bytes, name: str, source_info: dict[str, Any]
-    ) -> bool:
+    def add_bytes(self, data: bytes, name: str, source_info: dict[str, Any]) -> bool:
         display = upload_store.normalize_display_name(name)
         if len(self.items) >= self.limit:
             self.truncated = True
@@ -74,6 +81,7 @@ class ImportOutcome:
             "truncated": self.truncated,
             "source": self.source,
             "source_type": self.source_type,
+            "provider": self.provider or self.source_type,
             "limit": self.limit,
         }
 
@@ -130,9 +138,7 @@ def _resolve_local_path(raw: str) -> Path:
     except OSError as exc:
         raise ValueError(f"Could not access path '{raw}': {exc}")
     roots = [Path(root).expanduser().resolve() for root in config.IMPORT_ROOTS]
-    if not any(
-        resolved == root or resolved.is_relative_to(root) for root in roots
-    ):
+    if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
         allowed = ", ".join(str(root) for root in roots) or "(none)"
         raise ValueError(
             f"Path '{raw}' is outside the allowed import roots ({allowed}). "
@@ -153,9 +159,7 @@ def _import_local_file(
     except OSError:
         outcome.skipped.append({"name": display, "reason": "Could not resolve file."})
         return
-    if not any(
-        resolved == root or resolved.is_relative_to(root) for root in roots
-    ):
+    if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
         outcome.skipped.append(
             {"name": display, "reason": "Resolves outside allowed import roots."}
         )
@@ -188,9 +192,7 @@ def import_local_path(
     max_items: int | None = None,
 ) -> dict[str, Any]:
     resolved = _resolve_local_path(raw)
-    outcome = ImportOutcome(
-        source=raw, source_type="path", limit=_limit(max_items)
-    )
+    outcome = ImportOutcome(source=raw, source_type="path", limit=_limit(max_items))
     roots = [Path(root).expanduser().resolve() for root in config.IMPORT_ROOTS]
     if resolved.is_file():
         if _is_archive_name(resolved.name):
@@ -281,13 +283,41 @@ def _validate_url(url: str) -> str:
     return url
 
 
-def _download_to_path(url: str, dest: Path, max_bytes: int) -> tuple[str, str]:
+def _safe_error_url(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}{parts.path}"
+
+
+def _download_to_path(
+    url: str,
+    dest: Path,
+    max_bytes: int,
+    *,
+    headers: dict[str, str] | None = None,
+    header_hosts: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> tuple[str, str]:
     current = _validate_url(url)
     timeout = httpx.Timeout(60.0, connect=10.0)
+    if header_hosts:
+        allowed_hosts = {str(host).lower() for host in header_hosts}
+    elif headers:
+        allowed_hosts = {(urlsplit(current).hostname or "").lower()}
+    else:
+        allowed_hosts = set()
+    limit_mb = max(1, int(max_bytes // (1024 * 1024)))
     try:
         with httpx.Client(follow_redirects=False, timeout=timeout) as client:
             for _ in range(_MAX_REDIRECTS + 1):
-                with client.stream("GET", current) as resp:
+                parsed_current = urlsplit(current)
+                host = (parsed_current.hostname or "").lower()
+                request_headers = (
+                    headers
+                    if headers
+                    and host in allowed_hosts
+                    and parsed_current.scheme == "https"
+                    else None
+                )
+                with client.stream("GET", current, headers=request_headers) as resp:
                     if resp.status_code in (301, 302, 303, 307, 308):
                         location = resp.headers.get("location")
                         if not location:
@@ -297,8 +327,10 @@ def _download_to_path(url: str, dest: Path, max_bytes: int) -> tuple[str, str]:
                         current = _validate_url(urljoin(current, location))
                         continue
                     if resp.status_code >= 400:
-                        raise ValueError(
-                            f"Download failed with HTTP {resp.status_code} for {current}"
+                        raise DownloadError(
+                            f"Download failed with HTTP {resp.status_code} for "
+                            f"{_safe_error_url(current)}",
+                            status_code=resp.status_code,
                         )
                     raw_length = resp.headers.get("content-length")
                     if raw_length:
@@ -307,16 +339,16 @@ def _download_to_path(url: str, dest: Path, max_bytes: int) -> tuple[str, str]:
                         except ValueError:
                             declared = 0
                         if declared > max_bytes:
-                            raise ValueError(
-                                f"Download exceeds {config.MAX_IMPORT_MB} MB limit."
+                            raise DownloadError(
+                                f"Download exceeds {limit_mb} MB limit."
                             )
                     total = 0
                     with dest.open("wb") as fh:
                         for chunk in resp.iter_bytes(64 * 1024):
                             total += len(chunk)
                             if total > max_bytes:
-                                raise ValueError(
-                                    f"Download exceeds {config.MAX_IMPORT_MB} MB limit."
+                                raise DownloadError(
+                                    f"Download exceeds {limit_mb} MB limit."
                                 )
                             fh.write(chunk)
                     return current, resp.headers.get("content-type", "")
@@ -540,9 +572,7 @@ def _import_manifest_entries(
                 outcome.skipped.append({"name": item_url, "reason": str(exc)})
 
 
-def import_url(
-    url: str, *, max_items: int | None = None
-) -> dict[str, Any]:
+def import_url(url: str, *, max_items: int | None = None) -> dict[str, Any]:
     url = (url or "").strip()
     if not url:
         raise ValueError("Provide a URL.")
@@ -550,9 +580,7 @@ def import_url(
     outcome = ImportOutcome(source=url, source_type="url", limit=_limit(max_items))
     with tempfile.TemporaryDirectory(dir=_tmp_root()) as tmp:
         tmp_path = Path(tmp) / "download.bin"
-        final_url, _ctype = _download_to_path(
-            url, tmp_path, config.MAX_IMPORT_BYTES
-        )
+        final_url, _ctype = _download_to_path(url, tmp_path, config.MAX_IMPORT_BYTES)
         _import_image_or_container(
             tmp_path,
             _display_name_from_url(final_url),
@@ -603,28 +631,61 @@ async def import_archive_upload(
                         f"Archive exceeds {config.MAX_IMPORT_MB} MB limit."
                     )
                 fh.write(chunk)
-        return import_archive_path(
-            tmp_path, source_name, max_items=max_items
-        )
+        return import_archive_path(tmp_path, source_name, max_items=max_items)
 
 
 def import_source(
     source: str,
     *,
     source_type: str = "auto",
+    provider: str = "auto",
     recursive: bool = True,
     max_items: int | None = None,
+    version: str = "",
+    format: str = "",
+    revision: str = "",
+    subpath: str = "",
+    token: str = "",
+    username: str = "",
+    save_credentials: bool = False,
 ) -> dict[str, Any]:
     raw = (source or "").strip()
     if not raw:
-        raise ValueError("Provide a folder path or URL.")
+        raise ValueError("Provide a folder path, URL or dataset identifier.")
     kind = (source_type or "auto").lower()
-    if kind == "auto":
-        kind = "url" if raw.startswith(("http://", "https://")) else "path"
-    if kind == "url":
-        return import_url(raw, max_items=max_items)
-    if kind == "path":
-        return import_local_path(
-            raw, recursive=recursive, max_items=max_items
+    selected = (provider or "auto").lower()
+    if kind not in {"auto", "path", "url"}:
+        raise ValueError("source_type must be 'auto', 'path', or 'url'.")
+
+    if selected != "auto":
+        effective = selected
+    else:
+        from . import dataset_providers
+
+        effective = dataset_providers.detect_provider(raw, kind)
+        if kind == "path" and effective in {"kaggle", "huggingface", "roboflow"}:
+            effective = "path"
+        if kind == "url" and effective == "path":
+            effective = "url"
+
+    if effective in {"kaggle", "huggingface", "roboflow"}:
+        from . import dataset_providers
+
+        return dataset_providers.import_provider(
+            effective,
+            raw,
+            recursive=recursive,
+            max_items=max_items,
+            version=version,
+            format=format,
+            revision=revision,
+            subpath=subpath,
+            token=token,
+            username=username,
+            save_credentials=save_credentials,
         )
-    raise ValueError("source_type must be 'auto', 'path', or 'url'.")
+    if effective == "url":
+        return import_url(raw, max_items=max_items)
+    if effective == "path":
+        return import_local_path(raw, recursive=recursive, max_items=max_items)
+    raise ValueError("provider must be 'auto', 'path', 'url', or a dataset provider.")

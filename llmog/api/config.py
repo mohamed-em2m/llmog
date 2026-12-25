@@ -62,6 +62,15 @@ IMPORT_ROOTS = (
     else [PROJECT_ROOT.resolve()]
 )
 
+# Dataset provider credentials (optional UI-saved values override these).
+KAGGLE_USERNAME = (os.environ.get("KAGGLE_USERNAME") or "").strip()
+KAGGLE_KEY = (os.environ.get("KAGGLE_KEY") or "").strip()
+KAGGLE_API_TOKEN = (os.environ.get("KAGGLE_API_TOKEN") or "").strip()
+HF_TOKEN = (
+    os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or ""
+).strip()
+ROBOFLOW_API_KEY = (os.environ.get("ROBOFLOW_API_KEY") or "").strip()
+
 
 def ensure_dirs() -> None:
     for path in (

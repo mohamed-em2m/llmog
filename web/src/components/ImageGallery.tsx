@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   CheckCircle2,
   FolderOpen,
@@ -7,14 +7,114 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import type { UploadItem } from "../lib/types";
+import type {
+  DatasetProvider,
+  DatasetProvidersMeta,
+  UploadItem,
+} from "../lib/types";
 import { withToken } from "../lib/api";
 import { cx } from "../lib/format";
-import { Badge, Button, EmptyState, IconButton, TextInput } from "./ui";
+import { Badge, Button, EmptyState, IconButton, Select, TextInput } from "./ui";
 
 interface ImportNote {
   tone: "ok" | "warn" | "danger";
   text: string;
+}
+
+export interface DatasetImportInput {
+  source: string;
+  provider: DatasetProvider;
+  version: string;
+  format: string;
+  revision: string;
+  subpath: string;
+  token: string;
+  username: string;
+  saveCredentials: boolean;
+}
+
+const PROVIDER_OPTIONS: { value: DatasetProvider; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "path", label: "Path" },
+  { value: "url", label: "URL" },
+  { value: "kaggle", label: "Kaggle" },
+  { value: "huggingface", label: "Hugging Face" },
+  { value: "roboflow", label: "Roboflow" },
+];
+
+const PROVIDER_LABELS: Record<DatasetProvider, string> = {
+  auto: "Auto",
+  path: "Server path",
+  url: "Direct URL",
+  kaggle: "Kaggle",
+  huggingface: "Hugging Face",
+  roboflow: "Roboflow",
+};
+
+function detectSourceProvider(source: string): DatasetProvider {
+  const lower = source.trim().toLowerCase();
+  if (lower.startsWith("kaggle:") || lower.includes("kaggle.com/datasets/")) {
+    return "kaggle";
+  }
+  if (
+    lower.startsWith("hf://") ||
+    lower.includes("huggingface.co/datasets/")
+  ) {
+    return "huggingface";
+  }
+  if (
+    lower.startsWith("roboflow://") ||
+    lower.includes("universe.roboflow.com/")
+  ) {
+    return "roboflow";
+  }
+  if (lower.startsWith("http://") || lower.startsWith("https://")) {
+    return "url";
+  }
+  return "path";
+}
+
+function sourcePlaceholder(provider: DatasetProvider): string {
+  if (provider === "kaggle") {
+    return "https://www.kaggle.com/datasets/owner/dataset or owner/dataset";
+  }
+  if (provider === "huggingface") {
+    return "https://huggingface.co/datasets/org/repo or hf://datasets/org/repo";
+  }
+  if (provider === "roboflow") {
+    return "https://universe.roboflow.com/workspace/project/dataset/1 or workspace/project/1";
+  }
+  if (provider === "path") return "/data/dataset or /data/dataset.zip";
+  if (provider === "url") return "https://example.com/dataset.zip";
+  return "Dataset URL, slug, /server/path, or https://…";
+}
+
+function isCredentialProvider(provider: DatasetProvider): boolean {
+  return (
+    provider === "kaggle" ||
+    provider === "huggingface" ||
+    provider === "roboflow"
+  );
+}
+
+function CompactField({
+  label,
+  children,
+}: {
+  label: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <label className="block">
+      <span
+        className="mb-1 block text-[10px] font-bold uppercase tracking-wide"
+        style={{ color: "var(--muted)" }}
+      >
+        {label}
+      </span>
+      {children}
+    </label>
+  );
 }
 
 interface FsEntry {
@@ -87,6 +187,7 @@ export function ImageGallery({
   importNote = null,
   maxImportMb,
   allowLocalImport = true,
+  providerMeta = null,
 }: {
   items: UploadItem[];
   selected: Set<string>;
@@ -96,17 +197,37 @@ export function ImageGallery({
   onDelete: (id: string) => void;
   uploading: boolean;
   maxImages: number;
-  onImport?: (source: string, options: { queue: boolean }) => void | Promise<void>;
+  onImport?: (
+    input: DatasetImportInput,
+    options: { queue: boolean },
+  ) => void | boolean | Promise<void | boolean>;
   importing?: boolean;
   importNote?: ImportNote | null;
   maxImportMb?: number;
   allowLocalImport?: boolean;
+  providerMeta?: DatasetProvidersMeta | null;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [provider, setProvider] = useState<DatasetProvider>("auto");
   const [source, setSource] = useState("");
   const [queueAfter, setQueueAfter] = useState(true);
+  const [version, setVersion] = useState("");
+  const [format, setFormat] = useState("coco");
+  const [revision, setRevision] = useState("main");
+  const [subpath, setSubpath] = useState("");
+  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [saveCredentials, setSaveCredentials] = useState(false);
+
+  const detected = useMemo(() => detectSourceProvider(source), [source]);
+  const roboflowFormats = useMemo(() => {
+    const raw = providerMeta?.roboflow_formats?.length
+      ? providerMeta.roboflow_formats
+      : ["coco", "yolov8", "yolov11", "voc", "folder"];
+    return Array.from(new Set(["coco", ...raw]));
+  }, [providerMeta]);
 
   const handleFiles = (files: FileList | File[] | null) => {
     const list = files ? Array.from(files) : [];
@@ -114,13 +235,43 @@ export function ImageGallery({
     onUpload(list);
   };
 
-  const submitImport = (event: FormEvent) => {
+  const selectProvider = (next: DatasetProvider) => {
+    if (next === provider) return;
+    setProvider(next);
+    setToken("");
+    setUsername("");
+    setSaveCredentials(false);
+  };
+
+  const submitImport = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = source.trim();
     if (!trimmed || importing || !onImport) return;
-    void Promise.resolve(onImport(trimmed, { queue: queueAfter })).then(() => {
-      setSource("");
-    });
+    const credProvider = isCredentialProvider(provider);
+    const payload: DatasetImportInput = {
+      source: trimmed,
+      provider,
+      version:
+        provider === "kaggle" || provider === "roboflow" ? version.trim() : "",
+      format: provider === "roboflow" ? format.trim() || "coco" : "",
+      revision: provider === "huggingface" ? revision.trim() : "",
+      subpath: provider === "huggingface" ? subpath.trim() : "",
+      token: credProvider ? token.trim() : "",
+      username: provider === "kaggle" ? username.trim() : "",
+      saveCredentials:
+        credProvider && saveCredentials && Boolean(token.trim()),
+    };
+    try {
+      const outcome = await onImport(payload, { queue: queueAfter });
+      if (outcome !== false) {
+        setSource("");
+        setToken("");
+        setUsername("");
+        setSaveCredentials(false);
+      }
+    } catch {
+      /* The parent displays import errors in the note below. */
+    }
   };
 
   const noteTone =
@@ -129,6 +280,14 @@ export function ImageGallery({
       : importNote?.tone === "warn"
         ? "var(--warn)"
         : "var(--ok)";
+
+  const kaggleMeta = providerMeta?.kaggle;
+  const hfMeta = providerMeta?.huggingface;
+  const roboflowMeta = providerMeta?.roboflow;
+  const hasEnteredToken = Boolean(token.trim());
+  const kaggleReady = Boolean(kaggleMeta?.configured || hasEnteredToken);
+  const hfReady = Boolean(hfMeta?.configured || hasEnteredToken);
+  const roboflowReady = Boolean(roboflowMeta?.configured || hasEnteredToken);
 
   return (
     <div className="flex flex-col gap-3">
@@ -219,35 +378,351 @@ export function ImageGallery({
           >
             <span className="flex items-center gap-2">
               <FolderOpen size={14} style={{ color: "var(--accent)" }} />
-              Import from server path or URL
+              Import dataset
             </span>
-            <span className="text-[10px] font-medium" style={{ color: "var(--muted)" }}>
-              optional
+            <span
+              className="text-[10px] font-medium"
+              style={{ color: "var(--muted)" }}
+            >
+              Kaggle · HF · Roboflow · URL
             </span>
           </summary>
           <form
             className="flex flex-col gap-2.5 border-t px-3 py-3"
             style={{ borderColor: "var(--border)" }}
-            onSubmit={submitImport}
+            onSubmit={(e) => void submitImport(e)}
           >
-            <div className="flex gap-2">
-              <TextInput
-                value={source}
-                onChange={(e) => setSource(e.target.value)}
-                placeholder="https://… or /data/dataset"
-                aria-label="Dataset path or URL"
-                className="!py-1.5 text-xs"
-                disabled={importing}
-              />
-              <Button
-                type="submit"
-                className="!px-3 !py-1.5 text-xs"
-                loading={importing}
-                disabled={!source.trim()}
+            <div>
+              <div
+                className="mb-1.5 text-[10px] font-bold uppercase tracking-wide"
+                style={{ color: "var(--muted)" }}
               >
-                Import
-              </Button>
+                Provider
+              </div>
+              <div
+                className="grid grid-cols-3 gap-1"
+                role="group"
+                aria-label="Dataset provider"
+              >
+                {PROVIDER_OPTIONS.map((option) => {
+                  const active = provider === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={importing}
+                      onClick={() => selectProvider(option.value)}
+                      className="rounded-lg border px-1.5 py-1.5 text-[10.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                      style={{
+                        background: active
+                          ? "color-mix(in srgb, var(--accent) 16%, transparent)"
+                          : "var(--surface)",
+                        borderColor: active ? "var(--accent)" : "var(--border)",
+                        color: active ? "var(--accent)" : "var(--text-soft)",
+                      }}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="dataset-import-source"
+                  className="text-[10px] font-bold uppercase tracking-wide"
+                  style={{ color: "var(--muted)" }}
+                >
+                  Dataset / source
+                </label>
+                {provider === "auto" && source.trim() ? (
+                  <span
+                    className="flex items-center gap-1 text-[10px]"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    Detected:
+                    <Badge
+                      tone={
+                        detected === "kaggle" ||
+                        detected === "huggingface" ||
+                        detected === "roboflow"
+                          ? "accent"
+                          : "neutral"
+                      }
+                    >
+                      {PROVIDER_LABELS[detected]}
+                    </Badge>
+                  </span>
+                ) : provider !== "auto" ? (
+                  <Badge tone="neutral">{PROVIDER_LABELS[provider]}</Badge>
+                ) : null}
+              </div>
+              <div className="flex gap-2">
+                <TextInput
+                  id="dataset-import-source"
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  placeholder={sourcePlaceholder(provider)}
+                  aria-label="Dataset path, URL or identifier"
+                  className="!py-1.5 text-xs"
+                  disabled={importing}
+                />
+                <Button
+                  type="submit"
+                  className="!px-3 !py-1.5 text-xs"
+                  loading={importing}
+                  disabled={!source.trim()}
+                >
+                  Import
+                </Button>
+              </div>
+              {provider === "auto" &&
+              source.trim() &&
+              (detected === "kaggle" ||
+                detected === "huggingface" ||
+                detected === "roboflow") ? (
+                <div
+                  className="mt-1 text-[10px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  Auto-detected from the link. Select the{" "}
+                  {PROVIDER_LABELS[detected]} tab to add a token or
+                  provider-specific options.
+                </div>
+              ) : null}
+            </div>
+
+            {provider === "kaggle" ? (
+              <div
+                className="flex flex-col gap-2 rounded-lg border p-2.5"
+                style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[10px] font-bold uppercase tracking-wide"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    Kaggle credentials
+                  </span>
+                  {kaggleReady ? (
+                    <Badge tone="ok">Configured</Badge>
+                  ) : (
+                    <Badge tone="warn">Token needed</Badge>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <CompactField label="Version (optional)">
+                    <TextInput
+                      value={version}
+                      onChange={(e) => setVersion(e.target.value)}
+                      placeholder="latest"
+                      inputMode="numeric"
+                      className="!py-1.5 text-xs"
+                      disabled={importing}
+                    />
+                  </CompactField>
+                  <CompactField label="Username">
+                    <TextInput
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="needed for API keys"
+                      autoComplete="username"
+                      className="!py-1.5 text-xs"
+                      disabled={importing}
+                    />
+                  </CompactField>
+                </div>
+                <CompactField label="API key / bearer token">
+                  <TextInput
+                    type="password"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    placeholder={
+                      kaggleMeta?.configured
+                        ? "Using saved/env token — enter to override"
+                        : "Kaggle API key or KGAT_… token"
+                    }
+                    autoComplete="new-password"
+                    className="!py-1.5 text-xs"
+                    disabled={importing}
+                  />
+                </CompactField>
+                <div
+                  className="text-[10px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  Basic auth uses username + API key; KGAT_… tokens can be used
+                  alone. Falls back to KAGGLE_USERNAME / KAGGLE_KEY or
+                  KAGGLE_API_TOKEN.
+                </div>
+              </div>
+            ) : null}
+
+            {provider === "huggingface" ? (
+              <div
+                className="flex flex-col gap-2 rounded-lg border p-2.5"
+                style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[10px] font-bold uppercase tracking-wide"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    Hugging Face options
+                  </span>
+                  {hfReady ? (
+                    <Badge tone="ok">Token configured</Badge>
+                  ) : (
+                    <Badge tone="info">Optional for public datasets</Badge>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <CompactField label="Revision">
+                    <TextInput
+                      value={revision}
+                      onChange={(e) => setRevision(e.target.value)}
+                      placeholder="main"
+                      className="!py-1.5 text-xs"
+                      disabled={importing}
+                    />
+                  </CompactField>
+                  <CompactField label="Subfolder / file">
+                    <TextInput
+                      value={subpath}
+                      onChange={(e) => setSubpath(e.target.value)}
+                      placeholder="optional path"
+                      className="!py-1.5 text-xs"
+                      disabled={importing}
+                    />
+                  </CompactField>
+                </div>
+                <CompactField label="HF access token">
+                  <TextInput
+                    type="password"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    placeholder={
+                      hfMeta?.configured
+                        ? "Using saved/env token — enter to override"
+                        : "hf_… (for private or gated datasets)"
+                    }
+                    autoComplete="new-password"
+                    className="!py-1.5 text-xs"
+                    disabled={importing}
+                  />
+                </CompactField>
+                <div
+                  className="text-[10px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  Supports images, archives, and Parquet image columns. Falls
+                  back to HF_TOKEN / HUGGINGFACE_HUB_TOKEN.
+                </div>
+              </div>
+            ) : null}
+
+            {provider === "roboflow" ? (
+              <div
+                className="flex flex-col gap-2 rounded-lg border p-2.5"
+                style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-[10px] font-bold uppercase tracking-wide"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    Roboflow export options
+                  </span>
+                  {roboflowReady ? (
+                    <Badge tone="ok">Configured</Badge>
+                  ) : (
+                    <Badge tone="warn">API key needed</Badge>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <CompactField label="Version (optional)">
+                    <TextInput
+                      value={version}
+                      onChange={(e) => setVersion(e.target.value)}
+                      placeholder="latest"
+                      inputMode="numeric"
+                      className="!py-1.5 text-xs"
+                      disabled={importing}
+                    />
+                  </CompactField>
+                  <CompactField label="Export format">
+                    <Select
+                      value={format}
+                      onChange={(e) => setFormat(e.target.value)}
+                      className="!py-1.5 text-xs"
+                      disabled={importing}
+                    >
+                      {roboflowFormats.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </Select>
+                  </CompactField>
+                </div>
+                <CompactField label="Roboflow API key">
+                  <TextInput
+                    type="password"
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    placeholder={
+                      roboflowMeta?.configured
+                        ? "Using saved/env key — enter to override"
+                        : "Roboflow private API key"
+                    }
+                    autoComplete="new-password"
+                    className="!py-1.5 text-xs"
+                    disabled={importing}
+                  />
+                </CompactField>
+                <div
+                  className="text-[10px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  Roboflow prepares the export before download, so this can take
+                  a moment. Falls back to ROBOFLOW_API_KEY.
+                </div>
+              </div>
+            ) : null}
+
+            {isCredentialProvider(provider) ? (
+              <div className="flex flex-col gap-1">
+                <label
+                  className={cx(
+                    "flex cursor-pointer items-start gap-2 text-[11px]",
+                    (!token.trim() || importing) && "cursor-not-allowed opacity-60",
+                  )}
+                  style={{ color: "var(--text-soft)" }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={saveCredentials}
+                    onChange={(e) => setSaveCredentials(e.target.checked)}
+                    disabled={importing || !token.trim()}
+                    className="mt-0.5"
+                    style={{ accentColor: "var(--accent)" }}
+                  />
+                  Save token on server for future imports
+                </label>
+                <div
+                  className="pl-5 text-[10px] leading-relaxed"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {token.trim()
+                    ? "Stored locally in .web_data and masked in API responses."
+                    : "Enter a token above to enable saving it on the server."}
+                </div>
+              </div>
+            ) : null}
+
             <label
               className="flex cursor-pointer items-center gap-2 text-[11px]"
               style={{ color: "var(--text-soft)" }}
@@ -260,13 +735,40 @@ export function ImageGallery({
               />
               Add imported images to the batch queue automatically
             </label>
-            <div className="text-[11px] leading-relaxed" style={{ color: "var(--muted)" }}>
-              Direct image/archive links, JSON manifests and{" "}
-              {allowLocalImport
-                ? "allowlisted server folders"
-                : "server paths (disabled by config)"}
-              .{" "}
-              {maxImportMb ? `Up to ${maxImportMb} MB per import.` : ""}
+
+            {importing ? (
+              <div
+                className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[11px]"
+                style={{
+                  borderColor: "color-mix(in srgb, var(--accent) 35%, var(--border))",
+                  background: "color-mix(in srgb, var(--accent) 8%, transparent)",
+                  color: "var(--text-soft)",
+                }}
+              >
+                <Loader2
+                  size={13}
+                  className="shrink-0 animate-spin"
+                  style={{ color: "var(--accent)" }}
+                />
+                Importing dataset… provider downloads and archive extraction can
+                take a moment.
+              </div>
+            ) : null}
+
+            <div
+              className="text-[11px] leading-relaxed"
+              style={{ color: "var(--muted)" }}
+            >
+              {provider === "kaggle" ||
+              provider === "huggingface" ||
+              provider === "roboflow"
+                ? "Images are validated, deduplicated against the library, and added for selection."
+                : `Direct image/archive links, JSON manifests and ${
+                    allowLocalImport
+                      ? "allowlisted server folders"
+                      : "server paths (disabled by config)"
+                  }.`}
+              {maxImportMb ? ` Up to ${maxImportMb} MB per import.` : ""}
             </div>
           </form>
         </details>

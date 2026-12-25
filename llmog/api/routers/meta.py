@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse, JSONResponse
 
 from .. import config, settings_store
+from ..services import dataset_credentials
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
@@ -17,13 +18,13 @@ def health() -> dict:
 
 @router.get("/meta")
 def meta() -> dict:
-    from interface.state import MODEL_PRESETS
-    from interface.batch.reclassification import CATEGORY_PRESETS
-    from free_detection.trackers import MultiAlgorithmTracker
     from free_detection.detection_pipeline import (
         DEFAULT_DETECTOR_TEMPLATE,
         DEFAULT_JUDGE_TEMPLATE,
     )
+    from free_detection.trackers import MultiAlgorithmTracker
+    from interface.batch.reclassification import CATEGORY_PRESETS
+    from interface.state import MODEL_PRESETS
 
     return {
         "app_name": "LLM Detection Console",
@@ -61,6 +62,10 @@ def meta() -> dict:
             "max_import_mb": config.MAX_IMPORT_MB,
             "max_import_files": config.MAX_IMPORT_FILES,
             "allow_local_import": config.ALLOW_LOCAL_IMPORT,
+        },
+        "dataset_providers": {
+            **dataset_credentials.provider_status(),
+            "roboflow_formats": ["coco", "yolov8", "yolov11", "voc", "folder"],
         },
         "sample_image_url": "/api/sample-image",
         "public_url": config.public_url(),

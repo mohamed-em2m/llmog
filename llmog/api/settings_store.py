@@ -20,6 +20,9 @@ _LOCK = threading.RLock()
 _SECRET_FIELDS = {
     ("external", "api_key"),
     ("external", "tunnel_token"),
+    ("datasets", "kaggle_key"),
+    ("datasets", "hf_token"),
+    ("datasets", "roboflow_api_key"),
 }
 _MASK = "••••••••"
 
@@ -135,6 +138,12 @@ DEFAULTS: Dict[str, Any] = {
         "customize": False,
         "detector_template": "",
         "judge_template": "",
+    },
+    "datasets": {
+        "kaggle_username": "",
+        "kaggle_key": "",
+        "hf_token": "",
+        "roboflow_api_key": "",
     },
 }
 

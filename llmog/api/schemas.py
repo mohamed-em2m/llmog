@@ -23,6 +23,7 @@ class SettingsPatch(BaseModel):
     realtime: Optional[Dict[str, Any]] = None
     preprocessing: Optional[Dict[str, Any]] = None
     prompts: Optional[Dict[str, Any]] = None
+    datasets: Optional[Dict[str, Any]] = None
 
 
 class EndpointTestRequest(BaseModel):
@@ -107,10 +108,20 @@ class BatchRunRequest(BaseModel):
 
 
 class DatasetImportRequest(BaseModel):
-    source: str = Field(min_length=1, description="Server path or http(s) URL")
+    source: str = Field(min_length=1, description="Path, URL or dataset identifier")
     source_type: Literal["auto", "path", "url"] = "auto"
+    provider: Literal["auto", "path", "url", "kaggle", "huggingface", "roboflow"] = (
+        "auto"
+    )
     recursive: bool = True
     max_items: Optional[int] = Field(default=None, ge=1)
+    version: str = ""
+    format: str = ""
+    revision: str = ""
+    subpath: str = ""
+    token: str = ""
+    username: str = ""
+    save_credentials: bool = False
 
 
 # ── Draw / classify ───────────────────────────────────────────────────────

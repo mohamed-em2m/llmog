@@ -2,6 +2,7 @@ import type {
   BatchRun,
   ClassifyResult,
   DatasetImportResult,
+  DatasetProvider,
   ImageDetail,
   Meta,
   ServerStatus,
@@ -160,12 +161,23 @@ export const listUploads = () => apiGet<{ items: UploadItem[] }>("/api/uploads")
 export const deleteUpload = (id: string) =>
   apiDelete<{ ok: boolean }>(`/api/uploads/${id}`);
 
-export const importDataset = (body: {
+export interface DatasetImportPayload {
   source: string;
   source_type?: "auto" | "path" | "url";
+  provider?: DatasetProvider;
   recursive?: boolean;
   max_items?: number;
-}) => apiPost<DatasetImportResult>("/api/datasets/import", body);
+  version?: string;
+  format?: string;
+  revision?: string;
+  subpath?: string;
+  token?: string;
+  username?: string;
+  save_credentials?: boolean;
+}
+
+export const importDataset = (body: DatasetImportPayload) =>
+  apiPost<DatasetImportResult>("/api/datasets/import", body);
 
 export async function importDatasetArchive(file: File): Promise<DatasetImportResult> {
   const form = new FormData();

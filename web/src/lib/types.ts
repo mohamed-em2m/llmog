@@ -111,6 +111,35 @@ export interface PromptsSettings {
   judge_template: string;
 }
 
+export interface DatasetCredentialsSettings {
+  kaggle_username: string;
+  kaggle_key: string;
+  hf_token: string;
+  roboflow_api_key: string;
+}
+
+export type DatasetProvider =
+  | "auto"
+  | "path"
+  | "url"
+  | "kaggle"
+  | "huggingface"
+  | "roboflow";
+
+export interface DatasetProviderStatus {
+  configured: boolean;
+  username_configured?: boolean;
+  token_configured?: boolean;
+  auth_mode?: string;
+}
+
+export interface DatasetProvidersMeta {
+  kaggle: DatasetProviderStatus;
+  huggingface: DatasetProviderStatus;
+  roboflow: DatasetProviderStatus;
+  roboflow_formats: string[];
+}
+
 export interface Settings {
   endpoint_mode: EndpointMode;
   external: ExternalSettings;
@@ -121,6 +150,7 @@ export interface Settings {
   realtime: RealtimeSettings;
   preprocessing: Preprocessing;
   prompts: PromptsSettings;
+  datasets: DatasetCredentialsSettings;
 }
 
 export interface Meta {
@@ -143,6 +173,7 @@ export interface Meta {
     max_import_files: number;
     allow_local_import: boolean;
   };
+  dataset_providers: DatasetProvidersMeta;
   sample_image_url: string;
   public_url?: string;
 }
@@ -170,6 +201,7 @@ export interface DatasetImportResult {
   truncated: boolean;
   source: string;
   source_type: string;
+  provider?: string;
   limit: number;
 }
 

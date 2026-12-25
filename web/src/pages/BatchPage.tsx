@@ -39,7 +39,10 @@ import type {
   UploadItem,
 } from "../lib/types";
 import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
-import { ImageGallery } from "../components/ImageGallery";
+import {
+  ImageGallery,
+  type DatasetImportInput,
+} from "../components/ImageGallery";
 import { PipelinePanel } from "../components/PipelinePanel";
 import { PreprocessingPanel } from "../components/PreprocessingPanel";
 import { DetectionViewer } from "../components/DetectionViewer";
@@ -149,7 +152,7 @@ function andActive(run: BatchRun): boolean {
 }
 
 export function BatchPage() {
-  const { settings, meta, updateSettings, toast } = useApp();
+  const { settings, meta, updateSettings, reloadSettings, toast } = useApp();
 
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -480,14 +483,32 @@ export function BatchPage() {
     await enqueueBatch(Array.from(selected), "Manual batch");
   };
 
-  const handleImportSource = async (source: string, options: { queue: boolean }) => {
+  const handleImportSource = async (
+    input: DatasetImportInput,
+    options: { queue: boolean },
+  ): Promise<boolean> => {
     setImporting(true);
     setImportNote(null);
     try {
-      const result = await importDataset({ source, source_type: "auto", recursive: true });
+      const result = await importDataset({
+        source: input.source,
+        source_type: "auto",
+        provider: input.provider,
+        recursive: true,
+        version: input.version || undefined,
+        format: input.format || undefined,
+        revision: input.revision || undefined,
+        subpath: input.subpath || undefined,
+        token: input.token || undefined,
+        username: input.username || undefined,
+        save_credentials: input.saveCredentials,
+      });
       addItems(result.items, true);
       const warn = result.skipped_count > 0 || result.truncated;
       setImportNote({ tone: warn ? "warn" : "ok", text: summarizeImport(result) });
+      if (input.saveCredentials && input.token.trim()) {
+        void reloadSettings();
+      }
       if (result.items.length) {
         toast(`Imported ${result.imported} image(s).`, warn ? "info" : "success");
         if (options.queue) {
@@ -497,17 +518,19 @@ export function BatchPage() {
           for (let i = 0; i < ids.length; i += batchLimit) {
             await enqueueBatch(
               ids.slice(i, i + batchLimit),
-              `Imported: ${shortSource(source)}${chunks > 1 ? ` (${i / batchLimit + 1}/${chunks})` : ""}`,
+              `Imported: ${shortSource(input.source)}${chunks > 1 ? ` (${i / batchLimit + 1}/${chunks})` : ""}`,
             );
           }
         }
       } else {
         toast("No new images were imported.", "info");
       }
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Import failed.";
       setImportNote({ tone: "danger", text: message });
       toast(message, "error");
+      return false;
     } finally {
       setImporting(false);
     }
@@ -725,7 +748,7 @@ export function BatchPage() {
             <CardHeader
               icon={<ImageIcon size={17} />}
               title="Images"
-              subtitle="Drop images, folders or archives, or import a server path or URL."
+              subtitle="Upload files, folders or archives, or import from Kaggle, Hugging Face, Roboflow, a URL or a server path."
             />
             <div className="mt-3">
               <ImageGallery
@@ -749,6 +772,7 @@ export function BatchPage() {
                 importNote={importNote}
                 maxImportMb={meta.limits.max_import_mb}
                 allowLocalImport={meta.limits.allow_local_import}
+                providerMeta={meta.dataset_providers}
               />
             </div>
           </Card>

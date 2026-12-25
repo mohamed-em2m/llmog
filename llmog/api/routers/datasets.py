@@ -19,8 +19,16 @@ async def import_dataset(payload: DatasetImportRequest) -> dict:
             dataset_import.import_source,
             payload.source,
             source_type=payload.source_type,
+            provider=payload.provider,
             recursive=payload.recursive,
             max_items=payload.max_items,
+            version=payload.version,
+            format=payload.format,
+            revision=payload.revision,
+            subpath=payload.subpath,
+            token=payload.token,
+            username=payload.username,
+            save_credentials=payload.save_credentials,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -37,9 +45,7 @@ async def import_uploaded_dataset(
     max_items: int | None = Form(None),
 ) -> dict:
     try:
-        result = await dataset_import.import_archive_upload(
-            file, max_items=max_items
-        )
+        result = await dataset_import.import_archive_upload(file, max_items=max_items)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except OSError as exc:

@@ -30,7 +30,7 @@ API, uploads, downloads, SSE and WebSocket.
 | Gradio tab | React route | Notes |
 | --- | --- | --- |
 | Model / Endpoint | `/endpoint` | Local server lifecycle, external API test, logs |
-| Batch Processing | `/batch` | Uploads, folder/archive and path/URL dataset import, queued batches, categories, rounds, preprocessing, live grid (SSE), detail viewer, ZIP |
+| Batch Processing | `/batch` | Uploads, folder/archive and Kaggle/Hugging Face/Roboflow/path/URL dataset import, queued batches, categories, rounds, preprocessing, live grid (SSE), detail viewer, ZIP |
 | Draw & Recognize | `/draw` | Canvas drawing, crop classify (sequential / parallel / batched), YOLO output |
 | Prompts | `/prompts` | Detector/judge template overrides |
 | Real-Time Detection | `/realtime` | Webcam over WebSocket, tracker/motion gate, video sampling |
@@ -150,11 +150,16 @@ Environment variables (all optional):
 | `LLMOG_IMPORT_ROOTS` | project root (`os.pathsep`-separated) | Folders allowed for local path import |
 | `LLMOG_IMPORT_ALLOW_PRIVATE_URLS` | `0` | Allow URL imports from private/loopback hosts |
 | `LLMOG_PUBLIC_URL` | — | Optional public URL shown in metadata |
+| `KAGGLE_USERNAME` / `KAGGLE_KEY` | — | Kaggle basic-auth credentials (fallback when not entered in the UI) |
+| `KAGGLE_API_TOKEN` | — | Kaggle bearer token (e.g. `KGAT_…`) fallback |
+| `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` | — | Hugging Face token fallback for private/gated datasets |
+| `ROBOFLOW_API_KEY` | — | Roboflow private API key fallback |
 
 Persisted UI settings (endpoint mode, external API key, local launch flags,
-categories, pipeline, draw, realtime, preprocessing, prompts) live in
-`.web_data/web_settings.json`. Secrets are masked when read by the browser and
-treated as unchanged when a masked value is round-tripped.
+categories, pipeline, draw, realtime, preprocessing, prompts, and optionally
+dataset-provider tokens) live in `.web_data/web_settings.json`. Secrets are
+masked when read by the browser and treated as unchanged when a masked value is
+round-tripped.
 
 Uploads are cached under `.web_data/uploads/<id>/` with the original filename,
 `thumb.jpg` and `meta.json` (hash, dimensions, source) so images can be
@@ -166,18 +171,43 @@ layout: `gui_runs/run_<id>/<stem>/` with `original*`, `best_annotated.jpg`,
 
 The Batch page **Images** card accepts individual images, whole folders
 (`webkitdirectory`/drag-drop), and `.zip`/`.tar`/`.tar.gz` archives directly.
-The **Import from server path or URL** panel also imports:
+The **Import dataset** panel supports provider tabs (**Auto**, **Path**,
+**URL**, **Kaggle**, **Hugging Face**, **Roboflow**) and also imports:
 
 * an allowlisted server folder (recursive by default) or image/archive path;
 * a direct image URL, archive URL, or JSON manifest URL
-  (`{"images": ["relative-or-absolute-url", ...]}` or a plain URL list).
+  (`{"images": ["relative-or-absolute-url", ...]}` or a plain URL list);
+* **Kaggle** datasets from `https://www.kaggle.com/datasets/<owner>/<dataset>`
+  (or `owner/dataset[/version]`), using a username + API key or a `KGAT_…`
+  bearer token, with an optional dataset version;
+* **Hugging Face** datasets from
+  `https://huggingface.co/datasets/<org>/<repo>[/tree|blob|resolve/<rev>/<path>]`
+  or `hf://datasets/<org>/<repo>`, with revision/subfolder options, image and
+  archive files, and Parquet image columns (when `pyarrow` is installed);
+* **Roboflow** Universe exports from
+  `https://universe.roboflow.com/<workspace>/<project>/dataset/<version>`, the
+  shorthand `<workspace>/<project>[/<version>[/<format>]]`, or `roboflow://…`.
+  Version is resolved when omitted; export format defaults to `coco`
+  (`coco`, `yolov8`, `yolov11`, `voc`, `folder`). Roboflow may return `202` while
+  preparing the archive before the signed download link is available.
+
+With **Auto**, the provider is detected from Kaggle/Hugging Face/Roboflow links
+and `provider://` prefixes; direct `http(s)://` links otherwise use the URL
+importer and non-URLs use server paths. Selecting a provider tab exposes its
+token/option fields and configured indicator. Tokens entered in the form apply
+only to that import unless **Save token on server** is checked; saved tokens are
+stored in `.web_data/web_settings.json` and returned masked. Resolution order
+is request token → saved token → provider environment variable. Provider
+requests are streamed into the temporary import directory within
+`LLMOG_MAX_IMPORT_MB`, and credentials are only forwarded to the provider's
+allowlisted hosts (never to unrelated redirect hosts).
 
 Imports validate every image with Pillow, generate thumbnails, preserve
 relative names, skip unreadable/unsafe/duplicate files (content-hash dedupe)
 and return `{items, imported, skipped, skipped_count, total_scanned,
-truncated, ...}`. Imported images are added to the library, selected, and can
-be queued automatically for processing. Archives reject traversal paths and
-symlinks and enforce size/entry limits.
+truncated, provider, ...}`. Imported images are added to the library, selected,
+and can be queued automatically for processing. Archives reject traversal paths
+and symlinks and enforce size/entry limits.
 
 Batches run **FIFO, one at a time** through a single worker; additional
 `POST /api/batch/runs` submissions are queued instead of failing with `409`.
@@ -196,7 +226,7 @@ chunks of `max_batch_images` when a source exceeds one batch.
 | Settings | `GET/PUT /api/settings`, `POST /api/settings/test-endpoint` |
 | Server | `GET /api/server/status`, `POST /api/server/start`, `POST /api/server/stop`, `GET/DELETE /api/server/logs`, `GET /api/server/events` |
 | Uploads | `POST/GET /api/uploads`, `GET /api/uploads/{id}/source`, `GET /api/uploads/{id}/thumb`, `DELETE /api/uploads/{id}` |
-| Datasets | `POST /api/datasets/import` (`{source, source_type: auto\|path\|url, recursive, max_items}`), `POST /api/datasets/import-upload` (multipart archive/image) |
+| Datasets | `POST /api/datasets/import` (`{source, source_type: auto\|path\|url, provider: auto\|path\|url\|kaggle\|huggingface\|roboflow, version, format, revision, subpath, token, username, save_credentials, recursive, max_items}`), `POST /api/datasets/import-upload` (multipart archive/image) |
 | Batch | `POST/GET /api/batch/runs`, `GET /api/batch/runs/{id}`, `GET /api/batch/runs/{id}/events` (SSE), `POST …/cancel`, `GET …/images/{stem}`, `GET …/images/{stem}/source`, `GET …/download`, `GET …/logs` |
 | Classify | `POST /api/classify/regions` |
 | Realtime | `WS /api/realtime/stream`, `POST /api/realtime/video`, `GET /api/realtime/video/{id}`, `GET …/events` (SSE), `GET …/frames/{i}`, `GET …/last-image` |
@@ -209,6 +239,21 @@ Interactive schema: `http://127.0.0.1:8000/api/docs`.
 curl -X POST http://127.0.0.1:8000/api/datasets/import \
   -H 'Content-Type: application/json' \
   -d '{"source": "/data/datasets/defects", "source_type": "auto"}'
+
+# Kaggle dataset (omit username/token to use KAGGLE_USERNAME/KAGGLE_KEY or saved creds)
+curl -X POST http://127.0.0.1:8000/api/datasets/import \
+  -H 'Content-Type: application/json' \
+  -d '{"source": "https://www.kaggle.com/datasets/owner/dataset", "provider": "kaggle", "version": "1", "username": "owner", "token": "…"}'
+
+# Hugging Face dataset (token optional for public datasets)
+curl -X POST http://127.0.0.1:8000/api/datasets/import \
+  -H 'Content-Type: application/json' \
+  -d '{"source": "https://huggingface.co/datasets/org/repo", "provider": "huggingface", "revision": "main", "token": "hf_…"}'
+
+# Roboflow export (format defaults to coco; version resolves when omitted)
+curl -X POST http://127.0.0.1:8000/api/datasets/import \
+  -H 'Content-Type: application/json' \
+  -d '{"source": "workspace/project/1", "provider": "roboflow", "format": "coco", "token": "…"}'
 
 # Upload a zip/tar dataset archive as multipart
 curl -X POST http://127.0.0.1:8000/api/datasets/import-upload \
@@ -227,10 +272,12 @@ curl -X POST http://127.0.0.1:8000/api/datasets/import-upload \
   project root) and can be disabled with `LLMOG_ALLOW_LOCAL_IMPORT=0`. When
   exposing the console through a public tunnel, set this to an explicit
   data folder or disable it.
-* URL import blocks loopback/private/link-local/multicast targets by default
-  (SSRF guard), follows at most 5 redirects (each re-validated), and enforces
-  `LLMOG_MAX_IMPORT_MB` and per-image limits. Set
-  `LLMOG_IMPORT_ALLOW_PRIVATE_URLS=1` only for trusted local networks.
+* URL and provider import block loopback/private/link-local/multicast targets
+  by default (SSRF guard), follow at most 5 redirects (each re-validated), and
+  enforce `LLMOG_MAX_IMPORT_MB` and per-image limits. Provider tokens are never
+  included in API errors or logs and are stripped when a redirect leaves the
+  provider's allowlisted hosts. Set `LLMOG_IMPORT_ALLOW_PRIVATE_URLS=1` only for
+  trusted local networks.
 
 ## Troubleshooting
 
@@ -243,6 +290,8 @@ curl -X POST http://127.0.0.1:8000/api/datasets/import-upload \
 | Batch stays queued | Batches run FIFO one at a time; check the queue list or `.web_logs/backend.log` |
 | Dataset path rejected | Add its parent folder to `LLMOG_IMPORT_ROOTS` (or use folder/archive upload) |
 | Dataset URL rejected | Private/local hosts are blocked by default; use a public URL or set `LLMOG_IMPORT_ALLOW_PRIVATE_URLS=1` |
+| Kaggle/HF/Roboflow auth failed | Enter a token in that provider tab or set the matching env var; HF also offers a public-dataset indicator when no token is configured |
+| Roboflow import times out while preparing | Keep waiting/retry, pick a smaller export format, or use a version explicitly; Roboflow returns `202` while building the archive |
 | Webcam blocked | Browsers require HTTPS or localhost for `getUserMedia`; the tunnel provides HTTPS |
 | Local server never becomes healthy | Open `/endpoint` → load logs; verify the model path/port |
 
@@ -271,4 +320,4 @@ uv run python scripts/fake_vlm.py --port 9099
   - Toolbar includes live zoom percentage readout and one-click **Copy visible annotations JSON**.
 - **Toasts** (`web/src/state/AppContext.tsx`, `web/src/components/Layout.tsx`): `dismissToast(id)` + close (`×`) button on each toast.
 - **RealtimeDrawPage** (`web/src/pages/RealtimeDrawPage.tsx`): Guards `navigator.mediaDevices?.getUserMedia` with a clear `"Camera access requires HTTPS or localhost."` toast.
-- **BatchPage & EndpointPage**: `BatchPage.tsx` shows active/queued batches (`done / total`, percentage, queue list with per-job cancel) and dataset import (drop files/folders/archives, path/URL form with auto-queue checkbox, inline import summary); `EndpointPage.tsx` renders clickable model chips from connection test results.
+- **BatchPage & EndpointPage**: `BatchPage.tsx` shows active/queued batches (`done / total`, percentage, queue list with per-job cancel) and dataset import (drop files/folders/archives plus Kaggle/Hugging Face/Roboflow/path/URL provider tabs with token/options and auto-queue checkbox, inline import summary); `EndpointPage.tsx` renders clickable model chips from connection test results.
