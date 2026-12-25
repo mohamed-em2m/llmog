@@ -90,6 +90,7 @@ class PreprocessingOptions(BaseModel):
 # ── Batch ─────────────────────────────────────────────────────────────────
 class BatchRunRequest(BaseModel):
     images: List[str] = Field(default_factory=list, description="Upload IDs")
+    label: str = ""
     categories: str = ""
     category_definitions: str = ""
     category_strategy: Literal["strict", "hybrid", "free"] = "free"
@@ -103,6 +104,13 @@ class BatchRunRequest(BaseModel):
     judge_template: str = ""
     write_yolo_labels: bool = False
     preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
+
+
+class DatasetImportRequest(BaseModel):
+    source: str = Field(min_length=1, description="Server path or http(s) URL")
+    source_type: Literal["auto", "path", "url"] = "auto"
+    recursive: bool = True
+    max_items: Optional[int] = Field(default=None, ge=1)
 
 
 # ── Draw / classify ───────────────────────────────────────────────────────

@@ -135,7 +135,14 @@ export interface Meta {
   grid_styles: string[];
   contrast_methods: string[];
   denoise_methods: string[];
-  limits: { max_upload_mb: number; max_batch_images: number; max_image_edge: number };
+  limits: {
+    max_upload_mb: number;
+    max_batch_images: number;
+    max_image_edge: number;
+    max_import_mb: number;
+    max_import_files: number;
+    allow_local_import: boolean;
+  };
   sample_image_url: string;
   public_url?: string;
 }
@@ -147,6 +154,23 @@ export interface UploadItem {
   height: number;
   url: string;
   thumb_url: string;
+}
+
+export interface ImportSkipped {
+  name: string;
+  reason: string;
+}
+
+export interface DatasetImportResult {
+  items: UploadItem[];
+  imported: number;
+  skipped: ImportSkipped[];
+  skipped_count: number;
+  total_scanned: number;
+  truncated: boolean;
+  source: string;
+  source_type: string;
+  limit: number;
 }
 
 export interface Annotation {
@@ -169,7 +193,9 @@ export interface BatchRun {
   batch_id?: string;
   status: "queued" | "running" | "done" | "cancelled" | "error";
   message: string;
+  label?: string;
   total: number;
+  planned?: number;
   done: number;
   failed: number;
   running: number;

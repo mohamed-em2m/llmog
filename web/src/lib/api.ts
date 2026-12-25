@@ -1,6 +1,7 @@
 import type {
   BatchRun,
   ClassifyResult,
+  DatasetImportResult,
   ImageDetail,
   Meta,
   ServerStatus,
@@ -144,7 +145,10 @@ export const stopServer = () =>
 // ── Uploads ───────────────────────────────────────────────────────────────
 export async function uploadImages(files: File[]): Promise<UploadItem[]> {
   const form = new FormData();
-  files.forEach((file) => form.append("files", file, file.name));
+  files.forEach((file) => {
+    const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+    form.append("files", file, relative || file.name || "image");
+  });
   const res = await api<{ items: UploadItem[] }>("/api/uploads", {
     method: "POST",
     body: form,
@@ -155,6 +159,22 @@ export async function uploadImages(files: File[]): Promise<UploadItem[]> {
 export const listUploads = () => apiGet<{ items: UploadItem[] }>("/api/uploads");
 export const deleteUpload = (id: string) =>
   apiDelete<{ ok: boolean }>(`/api/uploads/${id}`);
+
+export const importDataset = (body: {
+  source: string;
+  source_type?: "auto" | "path" | "url";
+  recursive?: boolean;
+  max_items?: number;
+}) => apiPost<DatasetImportResult>("/api/datasets/import", body);
+
+export async function importDatasetArchive(file: File): Promise<DatasetImportResult> {
+  const form = new FormData();
+  form.append("file", file, file.name || "archive");
+  return api<DatasetImportResult>("/api/datasets/import-upload", {
+    method: "POST",
+    body: form,
+  });
+}
 
 // ── Batch ─────────────────────────────────────────────────────────────────
 export const listRuns = () => apiGet<{ runs: BatchRun[] }>("/api/batch/runs");

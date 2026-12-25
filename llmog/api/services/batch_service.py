@@ -12,7 +12,7 @@ import queue
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -28,6 +28,7 @@ _DISK_CACHE_MAX = 4
 
 _JOB_LOCK = threading.RLock()
 _JOBS: "Dict[str, BatchJob]" = {}
+_QUEUE: "deque[str]" = deque()
 _ACTIVE_ID: Optional[str] = None
 
 
@@ -71,6 +72,8 @@ class BatchJob:
     lock: threading.RLock = field(default_factory=threading.RLock)
     thread: Optional[threading.Thread] = None
     cancelled: bool = False
+    image_paths: List[str] = field(default_factory=list, repr=False)
+    label: str = ""
 
     # ── snapshot / broadcast ──────────────────────────────────────────────
     def snapshot(self) -> Dict[str, Any]:
@@ -81,6 +84,8 @@ class BatchJob:
                 "status": self.status,
                 "message": self.message,
                 "total": self.total,
+                "planned": len(self.image_paths),
+                "label": self.label,
                 "done": self.done,
                 "failed": self.failed,
                 "running": self.running,
@@ -298,7 +303,7 @@ def _run_job(job: BatchJob, image_paths: List[str]) -> None:
             job.broadcast()
         if job.status in ("queued", "running"):
             with job.lock:
-                if app_state.pipeline_cancel_event.is_set():
+                if job.cancelled or app_state.pipeline_cancel_event.is_set():
                     job.status = "cancelled"
                     job.message = "Batch cancelled by user."
                 else:
@@ -318,6 +323,34 @@ def _run_job(job: BatchJob, image_paths: List[str]) -> None:
         with _JOB_LOCK:
             if _ACTIVE_ID == job.id:
                 _ACTIVE_ID = None
+            _schedule_next_locked()
+
+
+def _schedule_next_locked() -> None:
+    """Promote the next queued batch when no job is running (lock required)."""
+    global _ACTIVE_ID
+    if _ACTIVE_ID is not None:
+        return
+    while _QUEUE:
+        job_id = _QUEUE.popleft()
+        job = _JOBS.get(job_id)
+        if job is None:
+            continue
+        with job.lock:
+            if job.cancelled or job.status != "queued":
+                continue
+            job.status = "running"
+            job.message = "Starting batch…"
+        _ACTIVE_ID = job_id
+        job.thread = threading.Thread(
+            target=_run_job,
+            args=(job, list(job.image_paths)),
+            daemon=True,
+            name=f"batch-{job_id}",
+        )
+        job.broadcast()
+        job.thread.start()
+        return
 
 
 def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
@@ -335,28 +368,44 @@ def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
             raise ValueError(f"Upload '{upload_id}' was not found.")
         resolved.append(str(path))
 
+    endpoint_snapshot = settings_store.endpoint_config()
     with _JOB_LOCK:
-        if (
-            _ACTIVE_ID
-            and _JOBS.get(_ACTIVE_ID)
-            and _JOBS[_ACTIVE_ID].status
-            in (
-                "queued",
-                "running",
-            )
-        ):
-            raise RuntimeError("A batch run is already in progress.")
         job_id = uuid.uuid4().hex[:12]
-        job = BatchJob(id=job_id, request=dict(request))
+        request_copy = dict(request)
+        request_copy["_endpoint"] = endpoint_snapshot
+        job = BatchJob(
+            id=job_id,
+            request=request_copy,
+            message="Queued.",
+            image_paths=resolved,
+            label=str(request.get("label") or ""),
+        )
         _JOBS[job_id] = job
-        globals()["_ACTIVE_ID"] = job_id
-
-    job.request["_endpoint"] = settings_store.endpoint_config()
-    job.thread = threading.Thread(
-        target=_run_job, args=(job, resolved), daemon=True, name=f"batch-{job_id}"
-    )
-    job.thread.start()
+        _QUEUE.append(job_id)
+        waiting = len(_QUEUE)
+        if _ACTIVE_ID is not None:
+            job.message = f"Queued — waiting behind the active batch (#{waiting})."
+        _schedule_next_locked()
     return job
+
+
+def queued_jobs() -> List[BatchJob]:
+    with _JOB_LOCK:
+        return [
+            _JOBS[job_id]
+            for job_id in list(_QUEUE)
+            if job_id in _JOBS and _JOBS[job_id].status == "queued"
+        ]
+
+
+def upload_in_use(upload_id: str) -> bool:
+    with _JOB_LOCK:
+        jobs = list(_JOBS.values())
+    for job in jobs:
+        if job.status in ("queued", "running"):
+            if upload_id in (job.request.get("images") or []):
+                return True
+    return False
 
 
 def get_job(run_id: str) -> Optional[BatchJob]:
@@ -378,11 +427,41 @@ def cancel_batch(run_id: str) -> Dict[str, Any]:
     job = get_job(run_id)
     if not job or job.status not in ("queued", "running"):
         return {"ok": False, "message": "No running batch with that id."}
-    job.cancelled = True
-    app_state.pipeline_cancel_event.set()
-    with job.lock:
-        job.message = "Stop requested — finishing in-flight rounds…"
+
+    cancelled_before_start = False
+    with _JOB_LOCK:
+        if run_id in _QUEUE:
+            _QUEUE.remove(run_id)
+            cancelled_before_start = True
+        active = _ACTIVE_ID == run_id
+        if cancelled_before_start:
+            with job.lock:
+                if job.status == "queued":
+                    job.cancelled = True
+                    job.status = "cancelled"
+                    job.message = "Cancelled before start."
+                    job.finished_at = time.time()
+                    cancelled_before_start = True
+                else:
+                    cancelled_before_start = False
+        if not cancelled_before_start and active:
+            job.cancelled = True
+            app_state.pipeline_cancel_event.set()
+            with job.lock:
+                job.message = "Stop requested — finishing in-flight rounds…"
+        elif not cancelled_before_start:
+            with job.lock:
+                if job.status in ("running",):
+                    job.cancelled = True
+                    app_state.pipeline_cancel_event.set()
+                    job.message = "Stop requested — finishing in-flight rounds…"
+                    active = True
+                else:
+                    return {"ok": False, "message": "No running batch with that id."}
+
     job.broadcast()
+    if cancelled_before_start:
+        return {"ok": True, "message": "Queued batch removed."}
     return {"ok": True, "message": "Stop requested."}
 
 

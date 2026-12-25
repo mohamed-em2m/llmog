@@ -2,43 +2,17 @@
 
 from __future__ import annotations
 
-import io
 import shutil
-from pathlib import Path
 from typing import List
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from .. import config
-from ..services import media, paths
+from ..services import batch_service, media, paths, upload_store
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
-
-_ALLOWED = {"JPEG", "PNG", "WEBP", "BMP", "TIFF", "GIF"}
-
-
-def _ext_for(fmt: str) -> str:
-    return {
-        "JPEG": ".jpg",
-        "PNG": ".png",
-        "WEBP": ".webp",
-        "BMP": ".bmp",
-        "TIFF": ".tiff",
-        "GIF": ".gif",
-    }.get(fmt.upper(), ".img")
-
-
-def _item(upload_id: str, folder: Path, name: str, image: Image.Image) -> dict:
-    return {
-        "id": upload_id,
-        "name": name,
-        "width": image.size[0],
-        "height": image.size[1],
-        "url": f"/api/uploads/{upload_id}/source",
-        "thumb_url": f"/api/uploads/{upload_id}/thumb",
-    }
 
 
 @router.post("")
@@ -46,85 +20,35 @@ async def upload_images(files: List[UploadFile] = File(...)) -> dict:
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded.")
     items = []
+    errors: List[str] = []
     for upload in files:
         data = await upload.read()
         if not data:
             continue
+        name = upload.filename or "image"
         if len(data) > config.MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"'{upload.filename}' exceeds {config.MAX_UPLOAD_MB} MB.",
-            )
+            errors.append(f"'{name}' exceeds {config.MAX_UPLOAD_MB} MB.")
+            continue
         try:
-            probe = Image.open(io.BytesIO(data))
-            fmt = (probe.format or "").upper()
-            probe.verify()
-            image = Image.open(io.BytesIO(data)).convert("RGB")
-        except (UnidentifiedImageError, OSError, ValueError):
-            raise HTTPException(
-                status_code=400,
-                detail=f"'{upload.filename}' is not a readable image.",
+            item = upload_store.store_image_bytes(
+                data,
+                name,
+                {"type": "upload", "name": name},
             )
-        if fmt not in _ALLOWED:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported image format: {fmt or 'unknown'}.",
-            )
-        if max(image.size) > config.MAX_IMAGE_EDGE:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"'{upload.filename}' is {image.size[0]}×{image.size[1]}; "
-                    f"maximum edge is {config.MAX_IMAGE_EDGE}px."
-                ),
-            )
-        folder = paths.new_upload_dir()
-        upload_id = folder.name
-        image.save(folder / f"original{_ext_for(fmt)}")
-        thumb = image.copy()
-        thumb.thumbnail((480, 480), Image.Resampling.LANCZOS)
-        thumb.save(folder / "thumb.jpg", quality=82)
-        original_name = Path(upload.filename or "image").name
-        items.append(_item(upload_id, folder, original_name, image))
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        items.append(item)
     if not items:
-        raise HTTPException(status_code=400, detail="No valid images were uploaded.")
+        detail = errors[0] if errors else "No valid images were uploaded."
+        raise HTTPException(status_code=400, detail=detail)
     return {"items": items}
 
 
 @router.get("")
 def list_uploads() -> dict:
-    items = []
-    if config.UPLOAD_DIR.is_dir():
-        for folder in sorted(config.UPLOAD_DIR.iterdir(), reverse=True):
-            if not folder.is_dir():
-                continue
-            source = paths.resolve_upload(folder.name)
-            if source is None:
-                continue
-            thumb = folder / "thumb.jpg"
-            if not thumb.is_file():
-                try:
-                    img = Image.open(source).convert("RGB")
-                    img.thumbnail((480, 480), Image.Resampling.LANCZOS)
-                    img.save(thumb, quality=82)
-                except Exception:
-                    continue
-            try:
-                with Image.open(source) as img:
-                    width, height = img.size
-            except Exception:
-                continue
-            items.append(
-                {
-                    "id": folder.name,
-                    "name": source.name,
-                    "width": width,
-                    "height": height,
-                    "url": f"/api/uploads/{folder.name}/source",
-                    "thumb_url": f"/api/uploads/{folder.name}/thumb",
-                }
-            )
-    return {"items": items[:200]}
+    limit = max(200, config.MAX_IMPORT_FILES)
+    return {"items": upload_store.list_uploads(limit=limit)}
 
 
 @router.get("/{upload_id}/source")
@@ -137,10 +61,13 @@ def upload_source(upload_id: str):
 
 @router.get("/{upload_id}/thumb")
 def upload_thumb(upload_id: str):
-    folder = config.UPLOAD_DIR / upload_id if paths.is_safe_id(upload_id) else None
-    if folder is None or not folder.is_dir():
+    if not paths.is_safe_id(upload_id):
         raise HTTPException(status_code=404, detail="Upload not found.")
-    thumb = folder / "thumb.jpg"
+    folder = config.UPLOAD_DIR / upload_id
+    item = upload_store.item_for_folder(folder)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Upload not found.")
+    thumb = folder / paths.UPLOAD_THUMB
     if thumb.is_file():
         return FileResponse(thumb, media_type="image/jpeg")
     source = paths.resolve_upload(upload_id)
@@ -158,6 +85,11 @@ def upload_thumb(upload_id: str):
 def delete_upload(upload_id: str) -> dict:
     if not paths.is_safe_id(upload_id):
         raise HTTPException(status_code=400, detail="Invalid upload id.")
+    if batch_service.upload_in_use(upload_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Image is used by a queued or running batch. Wait for it to finish first.",
+        )
     folder = config.UPLOAD_DIR / upload_id
     if folder.is_dir():
         shutil.rmtree(folder, ignore_errors=True)

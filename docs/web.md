@@ -30,7 +30,7 @@ API, uploads, downloads, SSE and WebSocket.
 | Gradio tab | React route | Notes |
 | --- | --- | --- |
 | Model / Endpoint | `/endpoint` | Local server lifecycle, external API test, logs |
-| Batch Processing | `/batch` | Uploads, categories, rounds, preprocessing, live grid (SSE), detail viewer, ZIP |
+| Batch Processing | `/batch` | Uploads, folder/archive and path/URL dataset import, queued batches, categories, rounds, preprocessing, live grid (SSE), detail viewer, ZIP |
 | Draw & Recognize | `/draw` | Canvas drawing, crop classify (sequential / parallel / batched), YOLO output |
 | Prompts | `/prompts` | Detector/judge template overrides |
 | Real-Time Detection | `/realtime` | Webcam over WebSocket, tracker/motion gate, video sampling |
@@ -144,6 +144,11 @@ Environment variables (all optional):
 | `LLMOG_RUNS_DIR` | `gui_runs` | Batch run output directory |
 | `LLMOG_MAX_UPLOAD_MB` | `64` | Per-image upload limit |
 | `LLMOG_MAX_BATCH_IMAGES` | `200` | Max images per batch |
+| `LLMOG_MAX_IMPORT_MB` | `512` | Max download/archive size per dataset import |
+| `LLMOG_MAX_IMPORT_FILES` | `LLMOG_MAX_BATCH_IMAGES` | Max images imported per source |
+| `LLMOG_ALLOW_LOCAL_IMPORT` | `1` | Allow server-local path imports |
+| `LLMOG_IMPORT_ROOTS` | project root (`os.pathsep`-separated) | Folders allowed for local path import |
+| `LLMOG_IMPORT_ALLOW_PRIVATE_URLS` | `0` | Allow URL imports from private/loopback hosts |
 | `LLMOG_PUBLIC_URL` | — | Optional public URL shown in metadata |
 
 Persisted UI settings (endpoint mode, external API key, local launch flags,
@@ -151,10 +156,36 @@ categories, pipeline, draw, realtime, preprocessing, prompts) live in
 `.web_data/web_settings.json`. Secrets are masked when read by the browser and
 treated as unchanged when a masked value is round-tripped.
 
-Uploads are cached under `.web_data/uploads/<id>/` and can be re-selected on
-the Batch page without uploading again. Batch output keeps the exact Gradio
+Uploads are cached under `.web_data/uploads/<id>/` with the original filename,
+`thumb.jpg` and `meta.json` (hash, dimensions, source) so images can be
+re-selected without uploading again. Batch output keeps the exact Gradio
 layout: `gui_runs/run_<id>/<stem>/` with `original*`, `best_annotated.jpg`,
 `best_detections.json`, `history.json`, plus a ZIP per run.
+
+### Dataset import and batch queue
+
+The Batch page **Images** card accepts individual images, whole folders
+(`webkitdirectory`/drag-drop), and `.zip`/`.tar`/`.tar.gz` archives directly.
+The **Import from server path or URL** panel also imports:
+
+* an allowlisted server folder (recursive by default) or image/archive path;
+* a direct image URL, archive URL, or JSON manifest URL
+  (`{"images": ["relative-or-absolute-url", ...]}` or a plain URL list).
+
+Imports validate every image with Pillow, generate thumbnails, preserve
+relative names, skip unreadable/unsafe/duplicate files (content-hash dedupe)
+and return `{items, imported, skipped, skipped_count, total_scanned,
+truncated, ...}`. Imported images are added to the library, selected, and can
+be queued automatically for processing. Archives reject traversal paths and
+symlinks and enforce size/entry limits.
+
+Batches run **FIFO, one at a time** through a single worker; additional
+`POST /api/batch/runs` submissions are queued instead of failing with `409`.
+Each queued job snapshots the endpoint/settings, appears in `/api/batch/runs`
+with `status: "queued"` and 1-based queue display, and can be removed via the
+cancel endpoint before it starts. Uploads referenced by a queued or running
+batch cannot be deleted (`409`). Import auto-queue splits imported images into
+chunks of `max_batch_images` when a source exceeds one batch.
 
 ## API overview
 
@@ -165,11 +196,24 @@ layout: `gui_runs/run_<id>/<stem>/` with `original*`, `best_annotated.jpg`,
 | Settings | `GET/PUT /api/settings`, `POST /api/settings/test-endpoint` |
 | Server | `GET /api/server/status`, `POST /api/server/start`, `POST /api/server/stop`, `GET/DELETE /api/server/logs`, `GET /api/server/events` |
 | Uploads | `POST/GET /api/uploads`, `GET /api/uploads/{id}/source`, `GET /api/uploads/{id}/thumb`, `DELETE /api/uploads/{id}` |
+| Datasets | `POST /api/datasets/import` (`{source, source_type: auto\|path\|url, recursive, max_items}`), `POST /api/datasets/import-upload` (multipart archive/image) |
 | Batch | `POST/GET /api/batch/runs`, `GET /api/batch/runs/{id}`, `GET /api/batch/runs/{id}/events` (SSE), `POST …/cancel`, `GET …/images/{stem}`, `GET …/images/{stem}/source`, `GET …/download`, `GET …/logs` |
 | Classify | `POST /api/classify/regions` |
 | Realtime | `WS /api/realtime/stream`, `POST /api/realtime/video`, `GET /api/realtime/video/{id}`, `GET …/events` (SSE), `GET …/frames/{i}`, `GET …/last-image` |
 
 Interactive schema: `http://127.0.0.1:8000/api/docs`.
+
+```bash
+# Import a server folder, remote archive or manifest (auto-select in the UI;
+# API returns the created upload items)
+curl -X POST http://127.0.0.1:8000/api/datasets/import \
+  -H 'Content-Type: application/json' \
+  -d '{"source": "/data/datasets/defects", "source_type": "auto"}'
+
+# Upload a zip/tar dataset archive as multipart
+curl -X POST http://127.0.0.1:8000/api/datasets/import-upload \
+  -F 'file=@dataset.zip'
+```
 
 ## Security notes
 
@@ -179,6 +223,14 @@ Interactive schema: `http://127.0.0.1:8000/api/docs`.
 * `--no-auth` is intended for trusted local networks only.
 * API keys are stored locally in `.web_data/web_settings.json` (mode `600`)
   and masked in API responses.
+* Local dataset path import is restricted to `LLMOG_IMPORT_ROOTS` (default:
+  project root) and can be disabled with `LLMOG_ALLOW_LOCAL_IMPORT=0`. When
+  exposing the console through a public tunnel, set this to an explicit
+  data folder or disable it.
+* URL import blocks loopback/private/link-local/multicast targets by default
+  (SSRF guard), follows at most 5 redirects (each re-validated), and enforces
+  `LLMOG_MAX_IMPORT_MB` and per-image limits. Set
+  `LLMOG_IMPORT_ALLOW_PRIVATE_URLS=1` only for trusted local networks.
 
 ## Troubleshooting
 
@@ -188,7 +240,9 @@ Interactive schema: `http://127.0.0.1:8000/api/docs`.
 | `cloudflared not found` | `./scripts/setup_web.sh` (without `--no-tunnel`) |
 | Tunnel prints no URL | Check `.web_logs/tunnel.log`; retry, quick tunnel names are random |
 | Login loops | Confirm the token matches `.web_data/web_token`; clear the cookie |
-| Batch stays queued | Check `.web_logs/backend.log`; only one batch may run at a time |
+| Batch stays queued | Batches run FIFO one at a time; check the queue list or `.web_logs/backend.log` |
+| Dataset path rejected | Add its parent folder to `LLMOG_IMPORT_ROOTS` (or use folder/archive upload) |
+| Dataset URL rejected | Private/local hosts are blocked by default; use a public URL or set `LLMOG_IMPORT_ALLOW_PRIVATE_URLS=1` |
 | Webcam blocked | Browsers require HTTPS or localhost for `getUserMedia`; the tunnel provides HTTPS |
 | Local server never becomes healthy | Open `/endpoint` → load logs; verify the model path/port |
 
@@ -217,4 +271,4 @@ uv run python scripts/fake_vlm.py --port 9099
   - Toolbar includes live zoom percentage readout and one-click **Copy visible annotations JSON**.
 - **Toasts** (`web/src/state/AppContext.tsx`, `web/src/components/Layout.tsx`): `dismissToast(id)` + close (`×`) button on each toast.
 - **RealtimeDrawPage** (`web/src/pages/RealtimeDrawPage.tsx`): Guards `navigator.mediaDevices?.getUserMedia` with a clear `"Camera access requires HTTPS or localhost."` toast.
-- **BatchPage & EndpointPage**: `BatchPage.tsx` shows `{done} / {total} images` + percentage above the progress bar; `EndpointPage.tsx` renders clickable model chips from connection test results.
+- **BatchPage & EndpointPage**: `BatchPage.tsx` shows active/queued batches (`done / total`, percentage, queue list with per-job cancel) and dataset import (drop files/folders/archives, path/URL form with auto-queue checkbox, inline import summary); `EndpointPage.tsx` renders clickable model chips from connection test results.

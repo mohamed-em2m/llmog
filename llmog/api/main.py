@@ -14,7 +14,17 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, security
-from .routers import auth, batch, classify, meta, realtime, server, settings, uploads
+from .routers import (
+    auth,
+    batch,
+    classify,
+    datasets,
+    meta,
+    realtime,
+    server,
+    settings,
+    uploads,
+)
 
 logger = logging.getLogger("detection_pipeline.web")
 
@@ -53,6 +63,7 @@ def create_app() -> FastAPI:
         settings.router,
         server.router,
         uploads.router,
+        datasets.router,
         batch.router,
         classify.router,
         realtime.router,

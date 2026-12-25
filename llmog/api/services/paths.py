@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from pathlib import Path
@@ -10,10 +11,20 @@ from typing import Optional
 from .. import config
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+UPLOAD_META = "meta.json"
+UPLOAD_THUMB = "thumb.jpg"
 
 
 def is_safe_id(value: str) -> bool:
     return bool(value) and bool(_SAFE_ID.match(value))
+
+
+def read_upload_meta(folder: Path) -> dict:
+    try:
+        data = json.loads((folder / UPLOAD_META).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def resolve_upload(upload_id: str) -> Optional[Path]:
@@ -23,8 +34,16 @@ def resolve_upload(upload_id: str) -> Optional[Path]:
     folder = config.UPLOAD_DIR / upload_id
     if not folder.is_dir():
         return None
+    meta = read_upload_meta(folder)
+    stored = Path(str(meta.get("file") or "")).name
+    if stored and (folder / stored).is_file():
+        return folder / stored
     for child in sorted(folder.iterdir()):
-        if child.is_file() and not child.name.startswith("."):
+        if (
+            child.is_file()
+            and not child.name.startswith(".")
+            and child.name not in (UPLOAD_THUMB, UPLOAD_META)
+        ):
             return child
     return None
 

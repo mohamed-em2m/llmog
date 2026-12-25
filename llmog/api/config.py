@@ -33,6 +33,7 @@ WEB_DIST = Path(os.environ.get("LLMOG_WEB_DIST", PROJECT_ROOT / "web" / "dist"))
 RUNS_DIR = Path(os.environ.get("LLMOG_RUNS_DIR", PROJECT_ROOT / "gui_runs"))
 WEB_DATA_DIR = Path(os.environ.get("LLMOG_WEB_DATA", PROJECT_ROOT / ".web_data"))
 UPLOAD_DIR = WEB_DATA_DIR / "uploads"
+IMPORT_TMP_DIR = WEB_DATA_DIR / "import_tmp"
 VIDEO_JOB_DIR = WEB_DATA_DIR / "video_jobs"
 SETTINGS_FILE = WEB_DATA_DIR / "web_settings.json"
 SESSION_COOKIE = "llmog_web_session"
@@ -43,10 +44,33 @@ MAX_UPLOAD_MB = _env_int("LLMOG_MAX_UPLOAD_MB", 64)
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_BATCH_IMAGES = _env_int("LLMOG_MAX_BATCH_IMAGES", 200)
 MAX_IMAGE_EDGE = 4096
+MAX_IMPORT_MB = _env_int("LLMOG_MAX_IMPORT_MB", 512)
+MAX_IMPORT_BYTES = MAX_IMPORT_MB * 1024 * 1024
+MAX_IMPORT_FILES = _env_int("LLMOG_MAX_IMPORT_FILES", MAX_BATCH_IMAGES)
+
+# Dataset path / URL import controls.
+ALLOW_LOCAL_IMPORT = _env_bool("LLMOG_ALLOW_LOCAL_IMPORT", True)
+ALLOW_PRIVATE_IMPORT_URLS = _env_bool("LLMOG_IMPORT_ALLOW_PRIVATE_URLS", False)
+_import_roots_raw = [
+    item.strip()
+    for item in os.environ.get("LLMOG_IMPORT_ROOTS", "").split(os.pathsep)
+    if item.strip()
+]
+IMPORT_ROOTS = (
+    [Path(item).expanduser().resolve() for item in _import_roots_raw]
+    if _import_roots_raw
+    else [PROJECT_ROOT.resolve()]
+)
 
 
 def ensure_dirs() -> None:
-    for path in (WEB_DATA_DIR, UPLOAD_DIR, VIDEO_JOB_DIR, RUNS_DIR):
+    for path in (
+        WEB_DATA_DIR,
+        UPLOAD_DIR,
+        IMPORT_TMP_DIR,
+        VIDEO_JOB_DIR,
+        RUNS_DIR,
+    ):
         path.mkdir(parents=True, exist_ok=True)
 
 

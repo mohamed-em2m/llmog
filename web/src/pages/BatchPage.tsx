@@ -20,6 +20,8 @@ import {
   deleteUpload,
   getImageDetail,
   getRun,
+  importDataset,
+  importDatasetArchive,
   listRuns,
   listUploads,
   startBatch,
@@ -30,6 +32,7 @@ import {
 import type {
   BatchRun,
   CategoryStrategy,
+  DatasetImportResult,
   ImageDetail,
   PipelineSettings,
   Preprocessing,
@@ -112,12 +115,50 @@ function OverflowMenu({
   );
 }
 
+
+const ARCHIVE_RE = /\.(zip|tar|tgz|tar\.gz|tar\.bz2|tbz2)$/i;
+const IMAGE_RE = /\.(jpe?g|png|webp|bmp|tiff?|gif)$/i;
+
+function upsertRun(list: BatchRun[], run: BatchRun): BatchRun[] {
+  const index = list.findIndex((item) => item.id === run.id);
+  if (index === -1) return [{ ...run, source: run.source || "live" }, ...list];
+  const next = list.slice();
+  next[index] = { ...list[index], ...run };
+  return next;
+}
+
+function summarizeImport(result: DatasetImportResult): string {
+  const parts = [`${result.imported} imported`];
+  if (result.skipped_count) {
+    const first = result.skipped[0];
+    parts.push(
+      `${result.skipped_count} skipped${first ? ` (${first.name}: ${first.reason})` : ""}`,
+    );
+  }
+  if (result.truncated) parts.push(`limit ${result.limit} reached`);
+  return parts.join(" · ");
+}
+
+function shortSource(source: string): string {
+  const trimmed = source.trim();
+  return trimmed.length > 64 ? `${trimmed.slice(0, 61)}…` : trimmed;
+}
+
+function andActive(run: BatchRun): boolean {
+  return run.status === "queued" || run.status === "running";
+}
+
 export function BatchPage() {
   const { settings, meta, updateSettings, toast } = useApp();
 
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [uploading, setUploading] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importNote, setImportNote] = useState<{
+    tone: "ok" | "warn" | "danger";
+    text: string;
+  } | null>(null);
 
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [pipeline, setPipeline] = useState<PipelineSettings | null>(null);
@@ -136,6 +177,33 @@ export function BatchPage() {
 
   const detailStemRef = useRef<string | null>(null);
   detailStemRef.current = activeStem;
+  const followLiveRef = useRef(true);
+
+  const refreshRuns = useCallback(async () => {
+    try {
+      const res = await listRuns();
+      const runs = res.runs;
+      setHistory(runs);
+      setRun((prev) => {
+        const active = runs.find((item) => item.status === "running");
+        const queued = runs
+          .filter((item) => item.status === "queued")
+          .sort((a, b) => (a.started_at || 0) - (b.started_at || 0));
+        if (followLiveRef.current) {
+          if (active) return active;
+          if (queued.length) return queued[0];
+        }
+        if (prev) {
+          const updated = runs.find((item) => item.id === prev.id);
+          return updated ? { ...prev, ...updated } : prev;
+        }
+        return active || queued[0] || null;
+      });
+      return runs;
+    } catch {
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!settings) return;
@@ -148,29 +216,66 @@ export function BatchPage() {
     void listUploads()
       .then((res) => setUploads(res.items))
       .catch(() => undefined);
-    void listRuns()
-      .then((res) => setHistory(res.runs))
-      .catch(() => undefined);
-  }, []);
+    void refreshRuns();
+  }, [refreshRuns]);
 
-  const runId = run?.id;
-  const runStatus = run?.status;
+  const activeJob = useMemo(
+    () => history.find((item) => item.status === "running") || null,
+    [history],
+  );
+  const queuedJobs = useMemo(
+    () =>
+      history
+        .filter((item) => item.status === "queued")
+        .sort((a, b) => (a.started_at || 0) - (b.started_at || 0)),
+    [history],
+  );
+  const hasLive = Boolean(activeJob || queuedJobs.length);
+  const watchId =
+    activeJob?.id ||
+    queuedJobs[0]?.id ||
+    (run && (run.status === "queued" || run.status === "running") ? run.id : null);
 
   useEffect(() => {
-    if (!runId) return;
+    if (!hasLive) return;
+    const timer = window.setInterval(() => {
+      void refreshRuns();
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [hasLive, refreshRuns]);
+
+  useEffect(() => {
+    if (!watchId) return;
     let stop: (() => void) | null = null;
     stop = subscribeSse<BatchRun>(
-      `/api/batch/runs/${runId}/events`,
+      `/api/batch/runs/${watchId}/events`,
       (snap) => {
-        setRun((prev) => (prev && prev.id === snap.id ? snap : prev ? prev : snap));
-        if (snap.status === "done" || snap.status === "error" || snap.status === "cancelled") {
+        const terminal =
+          snap.status === "done" || snap.status === "error" || snap.status === "cancelled";
+        setHistory((prev) => upsertRun(prev, snap));
+        setRun((prev) => {
+          if (prev?.id === snap.id) return { ...prev, ...snap };
+          if (!prev) return snap;
+          return prev;
+        });
+        if (terminal) {
           stop?.();
+          if (snap.status === "done") {
+            toast("Batch complete.", "success");
+          } else if (snap.status === "error") {
+            toast(snap.error || "Batch failed.", "error");
+          } else {
+            toast("Batch cancelled.", "info");
+          }
+          window.setTimeout(() => {
+            void refreshRuns();
+          }, 200);
         }
       },
       () => undefined,
     );
     return () => stop?.();
-  }, [runId]);
+  }, [watchId, refreshRuns, toast]);
 
   // Refresh the open detail when its image finishes.
   useEffect(() => {
@@ -180,21 +285,14 @@ export function BatchPage() {
       void loadDetail(run.id, activeStem, roundSel, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run?.done, run?.status]);
+  }, [run?.done, run?.status, run?.id]);
 
+  // Reset the open image detail whenever the visible run changes.
   useEffect(() => {
-    if (runStatus === "done") {
-      toast("Batch complete.", "success");
-      void listRuns()
-        .then((res) => setHistory(res.runs))
-        .catch(() => undefined);
-    } else if (runStatus === "error") {
-      toast(run?.error || "Batch failed.", "error");
-    } else if (runStatus === "cancelled") {
-      toast("Batch cancelled.", "info");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runStatus]);
+    setDetail(null);
+    setDetailOpen(false);
+    setActiveStem(null);
+  }, [run?.id]);
 
   const loadDetail = useCallback(
     async (id: string, stem: string, round: string, showDrawer: boolean) => {
@@ -242,19 +340,76 @@ export function BatchPage() {
     );
   };
 
-  const handleUpload = async (files: File[]) => {
-    setUploading(true);
-    try {
-      const items = await uploadImages(files);
-      setUploads((prev) => [...items, ...prev]);
+  const addItems = useCallback((items: UploadItem[], select: boolean) => {
+    if (!items.length) return;
+    setUploads((prev) => {
+      const existing = new Set(prev.map((item) => item.id));
+      return [...items.filter((item) => !existing.has(item.id)), ...prev];
+    });
+    if (select) {
       setSelected((prev) => {
         const next = new Set(prev);
         items.forEach((item) => next.add(item.id));
         return next;
       });
-      toast(`Added ${items.length} image(s).`, "success");
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Upload failed.", "error");
+    }
+  }, []);
+
+  const handleUpload = async (files: File[]) => {
+    if (!files.length) return;
+    setUploading(true);
+    setImportNote(null);
+    const archiveFiles = files.filter((file) => ARCHIVE_RE.test(file.name));
+    const imageFiles = files.filter(
+      (file) =>
+        !ARCHIVE_RE.test(file.name) &&
+        (file.type.startsWith("image/") || IMAGE_RE.test(file.name)),
+    );
+    const ignoredCount = files.length - archiveFiles.length - imageFiles.length;
+    const added: UploadItem[] = [];
+    const notes: string[] = [];
+    let skipped = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < imageFiles.length; i += 8) {
+        const chunk = imageFiles.slice(i, i + 8);
+        try {
+          const items = await uploadImages(chunk);
+          added.push(...items);
+        } catch (err) {
+          failed += chunk.length;
+          notes.push(err instanceof Error ? err.message : "Image upload failed.");
+        }
+      }
+      for (const archive of archiveFiles) {
+        try {
+          const result = await importDatasetArchive(archive);
+          added.push(...result.items);
+          skipped += result.skipped_count;
+          if (result.skipped_count || result.truncated) {
+            notes.push(`${archive.name}: ${summarizeImport(result)}`);
+          }
+        } catch (err) {
+          failed += 1;
+          notes.push(
+            `${archive.name}: ${err instanceof Error ? err.message : "Import failed."}`,
+          );
+        }
+      }
+      addItems(added, true);
+      if (ignoredCount) notes.push(`${ignoredCount} non-image file(s) ignored.`);
+      if (failed) notes.push(`${failed} file(s) failed.`);
+      if (added.length) {
+        const text = `${added.length} image(s) added${skipped ? `, ${skipped} skipped` : ""}${
+          notes.length ? ` — ${notes[0]}` : ""
+        }`;
+        setImportNote({ tone: skipped || ignoredCount || failed ? "warn" : "ok", text });
+        toast(`Added ${added.length} image(s).`, skipped || failed ? "info" : "success");
+      } else {
+        const text = notes.join(" · ") || "No images were added.";
+        setImportNote({ tone: "danger", text });
+        toast(text, "error");
+      }
     } finally {
       setUploading(false);
     }
@@ -274,11 +429,11 @@ export function BatchPage() {
     }
   };
 
-  const start = async () => {
-    if (!category || !pipeline || !prep || !settings) return;
-    if (!selected.size) {
+  const enqueueBatch = async (imageIds: string[], label?: string): Promise<boolean> => {
+    if (!category || !pipeline || !prep || !settings) return false;
+    if (!imageIds.length) {
       toast("Select at least one image.", "error");
-      return;
+      return false;
     }
     setStarting(true);
     try {
@@ -288,7 +443,8 @@ export function BatchPage() {
         preprocessing: prep,
       });
       const res = await startBatch({
-        images: Array.from(selected),
+        images: imageIds,
+        label: label || "",
         categories: category.classes,
         category_definitions: category.definitions,
         category_strategy: category.strategy as CategoryStrategy,
@@ -303,21 +459,77 @@ export function BatchPage() {
         write_yolo_labels: pipeline.write_yolo_labels,
         preprocessing: { ...prep, enabled: prep.enabled },
       });
-      setRun(res.run);
-      setDetail(null);
-      setActiveStem(null);
+      followLiveRef.current = true;
+      setHistory((prev) => upsertRun(prev, res.run));
+      setRun(res.run.status === "running" ? res.run : activeJob || res.run);
+      void refreshRuns();
+      return true;
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not start batch.", "error");
+      return false;
     } finally {
       setStarting(false);
     }
   };
 
-  const cancel = async () => {
-    if (!run) return;
+  const start = async () => {
+    if (!selected.size) {
+      toast("Select at least one image.", "error");
+      return;
+    }
+    await enqueueBatch(Array.from(selected), "Manual batch");
+  };
+
+  const handleImportSource = async (source: string, options: { queue: boolean }) => {
+    setImporting(true);
+    setImportNote(null);
     try {
-      const res = await cancelBatch(run.id);
+      const result = await importDataset({ source, source_type: "auto", recursive: true });
+      addItems(result.items, true);
+      const warn = result.skipped_count > 0 || result.truncated;
+      setImportNote({ tone: warn ? "warn" : "ok", text: summarizeImport(result) });
+      if (result.items.length) {
+        toast(`Imported ${result.imported} image(s).`, warn ? "info" : "success");
+        if (options.queue) {
+          const batchLimit = Math.max(1, meta?.limits.max_batch_images ?? 200);
+          const ids = result.items.map((item) => item.id);
+          const chunks = Math.ceil(ids.length / batchLimit);
+          for (let i = 0; i < ids.length; i += batchLimit) {
+            await enqueueBatch(
+              ids.slice(i, i + batchLimit),
+              `Imported: ${shortSource(source)}${chunks > 1 ? ` (${i / batchLimit + 1}/${chunks})` : ""}`,
+            );
+          }
+        }
+      } else {
+        toast("No new images were imported.", "info");
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Import failed.";
+      setImportNote({ tone: "danger", text: message });
+      toast(message, "error");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const cancelQueued = async (id: string) => {
+    try {
+      const res = await cancelBatch(id);
       toast(res.message, res.ok ? "info" : "error");
+      await refreshRuns();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not cancel queued batch.", "error");
+    }
+  };
+
+  const cancel = async () => {
+    const target = activeJob || (run && andActive(run) ? run : null);
+    if (!target) return;
+    try {
+      const res = await cancelBatch(target.id);
+      toast(res.message, res.ok ? "info" : "error");
+      void refreshRuns();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Cancel failed.", "error");
     }
@@ -325,6 +537,7 @@ export function BatchPage() {
 
   const selectHistoryRun = (id: string) => {
     if (!id || id === run?.id) return;
+    followLiveRef.current = false;
     setDetail(null);
     setDetailOpen(false);
     setActiveStem(null);
@@ -333,8 +546,16 @@ export function BatchPage() {
       .catch((err) => toast(err instanceof Error ? err.message : "Could not load run.", "error"));
   };
 
-  const active = run && (run.status === "queued" || run.status === "running");
-  const progressPct = run && run.total ? Math.round((run.done / run.total) * 100) : 0;
+  const activeBatch = activeJob || (run && run.status === "running" ? run : null);
+  const progressJob =
+    activeJob ||
+    (run && (run.status === "queued" || run.status === "running") ? run : null) ||
+    queuedJobs[0] ||
+    null;
+  const progressPct =
+    progressJob && progressJob.total
+      ? Math.round((progressJob.done / progressJob.total) * 100)
+      : 0;
   const stems = run?.stems || [];
   const registry = useMemo(() => {
     const map = new Map<string, { state: string; rounds_done: number; score: number | null }>();
@@ -345,7 +566,12 @@ export function BatchPage() {
     const map = new Map<string, BatchRun>();
     history.forEach((item) => map.set(item.id, item));
     if (run) map.set(run.id, run);
-    return Array.from(map.values());
+    return Array.from(map.values())
+      .filter((item) => item.status !== "queued" || item.id === run?.id)
+      .sort(
+        (a, b) =>
+          (b.finished_at || b.started_at || 0) - (a.finished_at || a.started_at || 0),
+      );
   }, [history, run]);
 
   if (!settings || !meta || !category || !pipeline || !prep) {
@@ -377,31 +603,41 @@ export function BatchPage() {
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             <span>
-              {run
-                ? `${run.message} · ${run.done}/${run.total} done${
-                    run.failed ? ` · ${run.failed} failed` : ""
-                  }${run.running ? ` · ${run.running} running` : ""}`
-                : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`}
+              {activeBatch
+                ? `${activeBatch.message} · ${activeBatch.done}/${
+                    activeBatch.total || activeBatch.planned || 0
+                  } done${activeBatch.failed ? ` · ${activeBatch.failed} failed` : ""}${
+                    activeBatch.running ? ` · ${activeBatch.running} running` : ""
+                  }`
+                : run
+                  ? `${run.message} · ${run.done}/${run.total || run.planned || 0} done${
+                      run.failed ? ` · ${run.failed} failed` : ""
+                    }${run.running ? ` · ${run.running} running` : ""}`
+                  : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`}
             </span>
-            {run ? (
+            {queuedJobs.length ? (
+              <Badge tone="warn">{queuedJobs.length} queued</Badge>
+            ) : null}
+            {activeBatch || run ? (
               <Badge
                 tone={
-                  run.status === "done"
+                  (activeBatch || run)?.status === "done"
                     ? "ok"
-                    : run.status === "error" || run.status === "cancelled"
+                    : (activeBatch || run)?.status === "error" ||
+                        (activeBatch || run)?.status === "cancelled"
                       ? "danger"
-                      : run.status === "running"
+                      : (activeBatch || run)?.status === "running"
                         ? "warn"
                         : "neutral"
                 }
               >
-                {run.status}
+                {(activeBatch || run)?.status}
               </Badge>
             ) : null}
           </span>
         }
         actions={
-          active ? (
+          activeBatch ? (
             <Button variant="danger" onClick={cancel}>
               <Square size={14} /> Stop
             </Button>
@@ -413,25 +649,70 @@ export function BatchPage() {
         }
       />
 
-      {run ? (
+      {progressJob ? (
         <Card className="p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-semibold" style={{ color: "var(--muted)" }}>
-              {run.done} / {run.total} images
+              {progressJob.status === "queued"
+                ? progressJob.message || "Waiting in queue…"
+                : `${progressJob.done} / ${progressJob.total || progressJob.planned || 0} images`}
             </div>
             <span className="text-xs font-bold tabular-nums" style={{ color: "var(--text)" }}>
-              {progressPct}%
+              {progressJob.status === "queued" ? "Waiting" : `${progressPct}%`}
             </span>
           </div>
-          <div className="mt-2">
-            <ProgressBar percent={progressPct} />
-          </div>
-          {run.logs ? (
+          {progressJob.status !== "queued" ? (
+            <div className="mt-2">
+              <ProgressBar percent={progressPct} />
+            </div>
+          ) : null}
+          {queuedJobs.length ? (
+            <div
+              className="mt-3 flex flex-col gap-1.5 border-t pt-3"
+              style={{ borderColor: "var(--border)" }}
+            >
+              <div className="label mb-0">Queue · {queuedJobs.length} waiting</div>
+              {queuedJobs.map((job, idx) => (
+                <div
+                  key={job.id}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5"
+                  style={{ background: "var(--surface-2)" }}
+                >
+                  <div className="min-w-0">
+                    <div
+                      className="truncate text-xs font-semibold"
+                      style={{ color: "var(--text)" }}
+                    >
+                      #{idx + 1} · {job.label || `run_${job.id}`}
+                    </div>
+                    <div className="text-[10px]" style={{ color: "var(--muted)" }}>
+                      {job.planned || job.total || 0} image(s) · waiting
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void cancelQueued(job.id)}
+                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold hover:underline"
+                    style={{ color: "var(--danger)" }}
+                    title="Cancel queued batch"
+                  >
+                    <XCircle size={12} /> Cancel
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {progressJob.logs ? (
             <details className="mt-3">
-              <summary className="cursor-pointer text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
+              <summary
+                className="cursor-pointer text-[11px] font-semibold"
+                style={{ color: "var(--muted)" }}
+              >
                 Run logs
               </summary>
-              <pre className="code-block scroll-thin mt-2 max-h-40 whitespace-pre-wrap">{run.logs}</pre>
+              <pre className="code-block scroll-thin mt-2 max-h-40 whitespace-pre-wrap">
+                {progressJob.logs}
+              </pre>
             </details>
           ) : null}
         </Card>
@@ -444,7 +725,7 @@ export function BatchPage() {
             <CardHeader
               icon={<ImageIcon size={17} />}
               title="Images"
-              subtitle="Upload, then click thumbnails to select."
+              subtitle="Drop images, folders or archives, or import a server path or URL."
             />
             <div className="mt-3">
               <ImageGallery
@@ -463,6 +744,11 @@ export function BatchPage() {
                 onDelete={handleDelete}
                 uploading={uploading}
                 maxImages={maxImages}
+                onImport={handleImportSource}
+                importing={importing}
+                importNote={importNote}
+                maxImportMb={meta.limits.max_import_mb}
+                allowLocalImport={meta.limits.allow_local_import}
               />
             </div>
           </Card>
@@ -509,7 +795,11 @@ export function BatchPage() {
                 stems.length
                   ? `${stems.length} image(s) in this run`
                   : run
-                    ? "Processing images…"
+                    ? run.status === "queued"
+                      ? "Waiting in queue…"
+                      : run.status === "running"
+                        ? "Processing images…"
+                        : "No result images in this run."
                     : "Run a batch to populate results."
               }
               actions={
@@ -524,7 +814,7 @@ export function BatchPage() {
                       {!run ? <option value="">Run history</option> : null}
                       {runOptions.map((item) => (
                         <option key={item.id} value={item.id}>
-                          run_{item.id} · {item.total} img · {item.status}
+                          run_{item.id} · {item.total || item.planned || 0} img · {item.status}
                         </option>
                       ))}
                     </Select>
