@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
   CheckCircle2,
   CircleDashed,
   Copy,
-  Download,
   FileDown,
   Image as ImageIcon,
   Layers,
+  MoreHorizontal,
   Play,
   RefreshCw,
   ScanEye,
@@ -45,15 +45,16 @@ import {
   Button,
   Card,
   CardHeader,
+  Drawer,
   EmptyState,
-  Modal,
   PageHeader,
   ProgressBar,
   Segmented,
+  Select,
   Spinner,
   Toggle,
 } from "../components/ui";
-import { copyText, cx, formatTime } from "../lib/format";
+import { copyText, cx } from "../lib/format";
 
 type StateTone = "queued" | "running" | "done" | "error" | "cancelled";
 
@@ -68,6 +69,47 @@ const STATE_META: Record<string, { label: string; tone: string; icon: ReactEleme
 
 function stateMeta(state?: string) {
   return STATE_META[state || "queued"] || STATE_META.unknown;
+}
+
+function OverflowMenu({
+  items,
+}: {
+  items: { label: string; icon?: ReactNode; onClick: () => void; disabled?: boolean }[];
+}) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  return (
+    <details ref={ref} className="relative">
+      <summary
+        className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border transition-colors [&::-webkit-details-marker]:hidden hover:bg-[var(--surface-3)]"
+        style={{ borderColor: "var(--border)", background: "var(--surface-2)", color: "var(--text)" }}
+        aria-label="More actions"
+        title="More actions"
+      >
+        <MoreHorizontal size={15} />
+      </summary>
+      <div
+        className="absolute right-0 top-10 z-20 w-52 overflow-hidden rounded-xl border p-1 shadow-lg"
+        style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+      >
+        {items.map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            disabled={item.disabled}
+            onClick={() => {
+              ref.current?.removeAttribute("open");
+              item.onClick();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
+            style={{ color: "var(--text)" }}
+          >
+            {item.icon}
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </details>
+  );
 }
 
 export function BatchPage() {
@@ -155,12 +197,12 @@ export function BatchPage() {
   }, [runStatus]);
 
   const loadDetail = useCallback(
-    async (id: string, stem: string, round: string, showModal: boolean) => {
+    async (id: string, stem: string, round: string, showDrawer: boolean) => {
       setDetailLoading(true);
       try {
         const result = await getImageDetail(id, stem, round);
         setDetail(result);
-        if (showModal) setDetailOpen(true);
+        if (showDrawer) setDetailOpen(true);
       } catch (err) {
         toast(err instanceof Error ? err.message : "Could not load image detail.", "error");
       } finally {
@@ -185,6 +227,20 @@ export function BatchPage() {
     () => detail?.rounds.find((r) => r.round === detail.selected_round) ?? null,
     [detail],
   );
+
+  const copyDetectionsJson = () => {
+    if (!selectedRoundInfo) return;
+    void copyText(JSON.stringify(selectedRoundInfo.detections || [], null, 2)).then((ok) =>
+      toast(ok ? "Detections JSON copied." : "Copy blocked.", ok ? "success" : "error"),
+    );
+  };
+
+  const copyRawOutput = () => {
+    if (!selectedRoundInfo) return;
+    void copyText(selectedRoundInfo.raw_text || "").then((ok) =>
+      toast(ok ? "Raw output copied." : "Copy blocked.", ok ? "success" : "error"),
+    );
+  };
 
   const handleUpload = async (files: File[]) => {
     setUploading(true);
@@ -267,6 +323,16 @@ export function BatchPage() {
     }
   };
 
+  const selectHistoryRun = (id: string) => {
+    if (!id || id === run?.id) return;
+    setDetail(null);
+    setDetailOpen(false);
+    setActiveStem(null);
+    void getRun(id)
+      .then((full) => setRun(full))
+      .catch((err) => toast(err instanceof Error ? err.message : "Could not load run.", "error"));
+  };
+
   const active = run && (run.status === "queued" || run.status === "running");
   const progressPct = run && run.total ? Math.round((run.done / run.total) * 100) : 0;
   const stems = run?.stems || [];
@@ -275,6 +341,12 @@ export function BatchPage() {
     (run?.images || []).forEach((img) => map.set(img.stem, img));
     return map;
   }, [run]);
+  const runOptions = useMemo(() => {
+    const map = new Map<string, BatchRun>();
+    history.forEach((item) => map.set(item.id, item));
+    if (run) map.set(run.id, run);
+    return Array.from(map.values());
+  }, [history, run]);
 
   if (!settings || !meta || !category || !pipeline || !prep) {
     return (
@@ -303,14 +375,14 @@ export function BatchPage() {
         icon={<Layers size={19} />}
         title="Batch Processing"
         subtitle={
-          run
-            ? `${run.message} · ${run.done}/${run.total} done${
-                run.failed ? ` · ${run.failed} failed` : ""
-              }${run.running ? ` · ${run.running} running` : ""}`
-            : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`
-        }
-        actions={
-          <>
+          <span className="flex flex-wrap items-center gap-2">
+            <span>
+              {run
+                ? `${run.message} · ${run.done}/${run.total} done${
+                    run.failed ? ` · ${run.failed} failed` : ""
+                  }${run.running ? ` · ${run.running} running` : ""}`
+                : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`}
+            </span>
             {run ? (
               <Badge
                 tone={
@@ -326,21 +398,18 @@ export function BatchPage() {
                 {run.status}
               </Badge>
             ) : null}
-            {run?.zip_available ? (
-              <Button variant="ghost" onClick={downloadZip}>
-                <FileDown size={15} /> Download ZIP
-              </Button>
-            ) : null}
-            {active ? (
-              <Button variant="danger" onClick={cancel}>
-                <Square size={14} /> Stop
-              </Button>
-            ) : (
-              <Button onClick={start} loading={starting} disabled={!selected.size}>
-                <Play size={15} /> Start batch
-              </Button>
-            )}
-          </>
+          </span>
+        }
+        actions={
+          active ? (
+            <Button variant="danger" onClick={cancel}>
+              <Square size={14} /> Stop
+            </Button>
+          ) : (
+            <Button onClick={start} loading={starting} disabled={!selected.size}>
+              <Play size={15} /> Start batch
+            </Button>
+          )
         }
       />
 
@@ -369,13 +438,13 @@ export function BatchPage() {
       ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(360px,420px)_1fr]">
-        {/* Left: configuration */}
+        {/* Left: inputs and settings */}
         <div className="flex flex-col gap-4">
           <Card className="p-4">
             <CardHeader
               icon={<ImageIcon size={17} />}
-              title="Input images"
-              subtitle="Upload, select, and re-run images without re-uploading."
+              title="Images"
+              subtitle="Upload, then click thumbnails to select."
             />
             <div className="mt-3">
               <ImageGallery
@@ -389,6 +458,7 @@ export function BatchPage() {
                     return next;
                   })
                 }
+                onClearSelection={() => setSelected(new Set())}
                 onUpload={handleUpload}
                 onDelete={handleDelete}
                 uploading={uploading}
@@ -400,58 +470,77 @@ export function BatchPage() {
           <Card className="p-4">
             <CardHeader
               icon={<Settings2 size={17} />}
-              title="Categories"
-              subtitle="Strict, hybrid, or free-form object expectations."
+              title="Settings"
+              subtitle="Categories, detector/judge loop, and preprocessing."
             />
-            <div className="mt-3">
-              <CategoryPanel value={category} onChange={(patch) => setCategory({ ...category, ...patch })} meta={meta} />
-            </div>
-          </Card>
+            <div className="mt-4 flex flex-col gap-4">
+              <section>
+                <div className="label">Categories</div>
+                <CategoryPanel value={category} onChange={(patch) => setCategory({ ...category, ...patch })} meta={meta} />
+              </section>
 
-          <Card className="p-4">
-            <CardHeader
-              icon={<ScanEye size={17} />}
-              title="Detector / judge loop"
-              subtitle="Rounds, scoring, temperature, concurrency."
-            />
-            <div className="mt-3">
-              <PipelinePanel value={pipeline} onChange={(patch) => setPipeline({ ...pipeline, ...patch })} />
-              <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
-                Prompt overrides come from the{" "}
-                <a href="/prompts" className="font-semibold underline" style={{ color: "var(--accent)" }}>
-                  Prompt Templates
-                </a>{" "}
-                tab ({settings.prompts.customize ? "custom prompts enabled" : "built-in prompts"}).
-              </div>
-            </div>
-          </Card>
+              <section className="border-t pt-4" style={{ borderColor: "var(--border)" }}>
+                <div className="label">Detector / judge loop</div>
+                <PipelinePanel value={pipeline} onChange={(patch) => setPipeline({ ...pipeline, ...patch })} />
+                <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
+                  Prompt overrides come from the{" "}
+                  <a href="/prompts" className="font-semibold underline" style={{ color: "var(--accent)" }}>
+                    Prompt Templates
+                  </a>{" "}
+                  tab ({settings.prompts.customize ? "custom prompts enabled" : "built-in prompts"}).
+                </div>
+              </section>
 
-          <Card className="p-4">
-            <CardHeader
-              icon={<RefreshCw size={17} />}
-              title="Preprocessing"
-              subtitle="Resolution, contrast, grids, SoM, tiling, crop verify."
-            />
-            <div className="mt-3">
-              <PreprocessingPanel value={prep} onChange={(patch) => setPrep({ ...prep, ...patch })} />
+              <section className="border-t pt-4" style={{ borderColor: "var(--border)" }}>
+                <div className="label">Preprocessing</div>
+                <PreprocessingPanel value={prep} onChange={(patch) => setPrep({ ...prep, ...patch })} />
+              </section>
             </div>
           </Card>
         </div>
 
         {/* Right: results */}
         <div className="flex flex-col gap-4">
-          <Card className="flex min-h-[300px] flex-col p-4">
+          <Card className="flex min-h-[320px] flex-col p-4">
             <CardHeader
               icon={<Layers size={17} />}
-              title="Live results"
-              subtitle={stems.length ? `${stems.length} image(s) in this run` : "Run a batch to populate results."}
+              title="Results"
+              subtitle={
+                stems.length
+                  ? `${stems.length} image(s) in this run`
+                  : run
+                    ? "Processing images…"
+                    : "Run a batch to populate results."
+              }
               actions={
-                <Badge tone={stems.length ? "accent" : "neutral"}>{stems.length} results</Badge>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {runOptions.length ? (
+                    <Select
+                      aria-label="Run history"
+                      value={run?.id || ""}
+                      onChange={(e) => selectHistoryRun(e.target.value)}
+                      className="!w-auto max-w-[220px] !py-1.5 !text-xs"
+                    >
+                      {!run ? <option value="">Run history</option> : null}
+                      {runOptions.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          run_{item.id} · {item.total} img · {item.status}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : null}
+                  <Badge tone={stems.length ? "accent" : "neutral"}>{stems.length} results</Badge>
+                  {run?.zip_available ? (
+                    <Button variant="ghost" className="!px-2.5 !py-1.5 text-xs" onClick={downloadZip}>
+                      <FileDown size={14} /> Download ZIP
+                    </Button>
+                  ) : null}
+                </div>
               }
             />
             <div className="mt-3">
               {stems.length ? (
-                <div className="scroll-thin grid max-h-[420px] grid-cols-2 gap-3 overflow-auto pr-1 sm:grid-cols-3 lg:grid-cols-4">
+                <div className="scroll-thin grid max-h-[560px] grid-cols-2 gap-3 overflow-auto pr-1 sm:grid-cols-3">
                   {stems.map((stem) => {
                     const info = registry.get(stem);
                     const m = stateMeta(info?.state);
@@ -476,7 +565,7 @@ export function BatchPage() {
                         }}
                       >
                         <div className="relative">
-                          <img src={src} alt={stem} className="h-28 w-full object-cover" loading="lazy" />
+                          <img src={src} alt={stem} className="h-32 w-full object-cover" loading="lazy" />
                           <div className="absolute left-1.5 top-1.5">
                             <Badge tone={m.tone as "ok" | "warn" | "danger" | "neutral"}>
                               {m.icon}
@@ -510,81 +599,44 @@ export function BatchPage() {
               )}
             </div>
           </Card>
-
-          <Card className="p-4">
-            <CardHeader
-              icon={<FileDown size={17} />}
-              title="Run history"
-              subtitle="Recent runs are reloaded from disk and stay openable."
-              actions={
-                <Button
-                  variant="ghost"
-                  className="!px-2 !py-1 text-xs"
-                  onClick={() =>
-                    void listRuns()
-                      .then((res) => setHistory(res.runs))
-                      .catch(() => undefined)
-                  }
-                >
-                  <RefreshCw size={13} /> Refresh
-                </Button>
-              }
-            />
-            <div className="scroll-thin mt-3 flex max-h-[280px] flex-col gap-1.5 overflow-auto">
-              {history.length ? (
-                history.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setDetail(null);
-                      setActiveStem(null);
-                      void getRun(item.id)
-                        .then((full) => setRun(full))
-                        .catch(() => setRun(item));
-                    }}
-                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors hover:opacity-90"
-                    style={{
-                      borderColor: run?.id === item.id ? "var(--accent)" : "var(--border)",
-                      background: "var(--surface-2)",
-                    }}
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold" style={{ color: "var(--text)" }}>
-                        run_{item.id}
-                      </div>
-                      <div className="text-[10px]" style={{ color: "var(--muted)" }}>
-                        {item.total} images · {formatTime(item.finished_at || item.started_at)}
-                      </div>
-                    </div>
-                    <Badge tone={item.status === "done" ? "ok" : item.status === "error" ? "danger" : "warn"}>
-                      {item.status}
-                    </Badge>
-                  </button>
-                ))
-              ) : (
-                <div className="py-3 text-center text-xs" style={{ color: "var(--muted)" }}>
-                  No previous runs.
-                </div>
-              )}
-            </div>
-          </Card>
         </div>
       </div>
 
-      <Modal
+      <Drawer
         open={detailOpen && !!detail}
         onClose={() => setDetailOpen(false)}
         title={
           <span className="flex items-center gap-2">
             <ScanEye size={16} style={{ color: "var(--accent)" }} />
-            {detail?.stem}
+            <span className="truncate">{detail?.stem}</span>
           </span>
+        }
+        actions={
+          detail ? (
+            <OverflowMenu
+              items={[
+                {
+                  label: "Copy detections JSON",
+                  icon: <Copy size={13} />,
+                  onClick: copyDetectionsJson,
+                  disabled: !selectedRoundInfo,
+                },
+                {
+                  label: "Copy raw output",
+                  icon: <Copy size={13} />,
+                  onClick: copyRawOutput,
+                  disabled: !selectedRoundInfo?.raw_text,
+                },
+              ]}
+            />
+          ) : null
         }
         wide
       >
         {detailLoading || !detail ? (
-          <Spinner label="Loading detection detail…" />
+          <div className="flex min-h-[240px] items-center justify-center">
+            <Spinner label="Loading detection detail…" />
+          </div>
         ) : (
           <div className="flex flex-col gap-4 lg:flex-row">
             <div className="min-w-0 flex-1">
@@ -598,7 +650,7 @@ export function BatchPage() {
                 title="Annotated result"
               />
             </div>
-            <div className="flex w-full flex-col gap-3 lg:w-[300px]">
+            <div className="flex w-full flex-col gap-3 lg:w-[320px]">
               <div className="grid grid-cols-2 gap-2">
                 <div className="panel-flat px-3 py-2">
                   <div className="label mb-0">Detections</div>
@@ -641,7 +693,7 @@ export function BatchPage() {
                 />
               </div>
 
-              <div className="scroll-thin flex max-h-[300px] flex-col gap-2 overflow-auto">
+              <div className="scroll-thin flex max-h-[280px] flex-col gap-2 overflow-auto">
                 {detail.rounds.map((r) => (
                   <div
                     key={r.round}
@@ -702,37 +754,18 @@ export function BatchPage() {
                   className="rounded-lg border px-3 py-2"
                   style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
                 >
-                  <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-bold" style={{ color: "var(--text)" }}>
-                    <span>Detections JSON · round {selectedRoundInfo.round}</span>
+                  <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--text)" }}>
+                    Detections JSON · round {selectedRoundInfo.round}
                   </summary>
-                  <div className="mt-1.5 flex justify-end">
-                    <Button
-                      variant="ghost"
-                      className="!px-2 !py-1 text-[11px]"
-                      onClick={() =>
-                        void copyText(
-                          JSON.stringify(selectedRoundInfo.detections || [], null, 2),
-                        ).then((ok) =>
-                          toast(ok ? "Detections JSON copied." : "Copy blocked.", ok ? "success" : "error"),
-                        )
-                      }
-                    >
-                      <Copy size={12} /> Copy
-                    </Button>
-                  </div>
                   <pre className="code-block scroll-thin mt-1 max-h-44 overflow-auto whitespace-pre-wrap text-[11px]">
                     {JSON.stringify(selectedRoundInfo.detections || [], null, 2)}
                   </pre>
                 </details>
               ) : null}
-
-              <Button variant="ghost" onClick={downloadZip}>
-                <Download size={15} /> Download all results
-              </Button>
             </div>
           </div>
         )}
-      </Modal>
+      </Drawer>
     </div>
   );
 }

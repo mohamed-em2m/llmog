@@ -9,6 +9,7 @@ export function ImageGallery({
   items,
   selected,
   onToggle,
+  onClearSelection,
   onUpload,
   onDelete,
   uploading,
@@ -17,6 +18,7 @@ export function ImageGallery({
   items: UploadItem[];
   selected: Set<string>;
   onToggle: (id: string) => void;
+  onClearSelection?: () => void;
   onUpload: (files: File[]) => void;
   onDelete: (id: string) => void;
   uploading: boolean;
@@ -83,13 +85,25 @@ export function ImageGallery({
         />
       </div>
 
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-bold uppercase tracking-wide" style={{ color: "var(--muted)" }}>
           Library
         </span>
-        <Badge tone={selected.size ? "accent" : "neutral"}>
-          {selected.size}/{items.length} selected
-        </Badge>
+        <div className="flex items-center gap-2">
+          <Badge tone={selected.size ? "accent" : "neutral"}>
+            {selected.size}/{items.length} selected
+          </Badge>
+          {selected.size > 0 && onClearSelection ? (
+            <button
+              type="button"
+              onClick={onClearSelection}
+              className="text-[11px] font-semibold underline underline-offset-2"
+              style={{ color: "var(--muted)" }}
+            >
+              Clear selection
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {items.length ? (

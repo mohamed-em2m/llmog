@@ -44,7 +44,6 @@ export function PreprocessingPanel({
           <Collapsible
             title="Resolution & resize"
             subtitle="Short-edge target, square padding, custom dimensions"
-            defaultOpen
             right={<SlidersHorizontal size={15} />}
           >
             <div className="grid grid-cols-2 gap-3">

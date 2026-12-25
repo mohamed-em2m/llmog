@@ -265,22 +265,6 @@ body {
   box-shadow: var(--shadow-sm);
 }
 
-/* Two-option appearance switch in the sidebar */
-.theme-segmented {
-  display: flex;
-  width: 100%;
-}
-.theme-segmented button {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 6px 8px;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
 /* Range slider */
 input[type="range"] {
   width: 100%;

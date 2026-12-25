@@ -418,6 +418,67 @@ export function EmptyState({
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────────
+export function Drawer({
+  open,
+  onClose,
+  title,
+  actions,
+  children,
+  wide,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      <div
+        className="absolute inset-0"
+        style={{ background: "rgba(12, 9, 6, 0.42)", backdropFilter: "blur(2px)" }}
+        onMouseDown={onClose}
+      />
+      <aside
+        className={cx(
+          "animate-fade-in relative flex h-full w-full flex-col border-l shadow-2xl",
+          wide ? "max-w-5xl" : "max-w-xl",
+        )}
+        style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+        role="dialog"
+        aria-modal="true"
+      >
+        <div
+          className="flex items-center justify-between gap-3 border-b px-5 py-3"
+          style={{ borderColor: "var(--border)" }}
+        >
+          <div className="min-w-0 truncate text-sm font-bold" style={{ color: "var(--text)" }}>
+            {title}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {actions}
+            <IconButton onClick={onClose} aria-label="Close">
+              <X size={15} />
+            </IconButton>
+          </div>
+        </div>
+        <div className="scroll-thin flex-1 overflow-auto p-5">{children}</div>
+      </aside>
+    </div>
+  );
+}
+
 export function Modal({
   open,
   onClose,

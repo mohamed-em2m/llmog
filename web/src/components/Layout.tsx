@@ -18,7 +18,7 @@ import { useApp } from "../state/AppContext";
 import { cx } from "../lib/format";
 import { ServerHealthBadge } from "./ServerHealthBadge";
 import { TunnelBadge } from "./TunnelBadge";
-import { IconButton, Segmented } from "./ui";
+import { IconButton } from "./ui";
 
 const NAV_GROUPS = [
   {
@@ -64,35 +64,6 @@ function Brand() {
         </div>
       </div>
     </Link>
-  );
-}
-
-function ThemeSwitch() {
-  const { theme, setTheme } = useApp();
-  return (
-    <Segmented
-      className="theme-segmented"
-      value={theme}
-      onChange={setTheme}
-      options={[
-        {
-          value: "light",
-          label: (
-            <>
-              <Sun size={12} /> Unsloth
-            </>
-          ),
-        },
-        {
-          value: "dark",
-          label: (
-            <>
-              <Moon size={12} /> Claude
-            </>
-          ),
-        },
-      ]}
-    />
   );
 }
 
@@ -187,20 +158,20 @@ export function Layout() {
           </div>
         ))}
       </nav>
-      <div className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
-        <div
-          className="mb-2 px-1 text-[10px] font-bold uppercase tracking-[0.16em]"
-          style={{ color: "var(--muted)" }}
-        >
-          Appearance
-        </div>
-        <ThemeSwitch />
-        <div className="mt-3 flex items-center justify-between gap-2 px-1">
-          <span className="text-[10px] leading-tight" style={{ color: "var(--muted)" }}>
-            React console
-            <br />
-            Cloudflare-ready
-          </span>
+      <div className="flex items-center justify-between gap-2 border-t pt-3" style={{ borderColor: "var(--border)" }}>
+        <span className="px-1 text-[10px] leading-tight" style={{ color: "var(--muted)" }}>
+          React console
+          <br />
+          Cloudflare-ready
+        </span>
+        <div className="flex items-center gap-1.5">
+          <IconButton
+            onClick={toggleTheme}
+            aria-label="Toggle light and dark theme"
+            title="Toggle light and dark theme"
+          >
+            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+          </IconButton>
           {authRequired ? (
             <IconButton onClick={onLogout} aria-label="Log out" title="Log out">
               <LogOut size={14} />
@@ -278,7 +249,7 @@ export function Layout() {
               className="lg:hidden"
               onClick={toggleTheme}
               aria-label="Toggle color theme"
-              title={theme === "dark" ? "Switch to Unsloth light" : "Switch to Claude dark"}
+              title="Toggle light and dark theme"
             >
               {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
             </IconButton>
