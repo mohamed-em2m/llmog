@@ -115,6 +115,8 @@ export async function logout(): Promise<void> {
 
 // ── Metadata / settings ───────────────────────────────────────────────────
 export const getMeta = () => apiGet<Meta>("/api/meta");
+export const getTunnel = () =>
+  apiGet<{ url: string; provider: string }>("/api/tunnel");
 export const getSettings = () => apiGet<Settings>("/api/settings");
 export const saveSettings = (patch: Partial<Settings>) =>
   apiPut<Settings>("/api/settings", patch);

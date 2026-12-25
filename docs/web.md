@@ -71,19 +71,25 @@ The script is idempotent. It:
 ```bash
 ./scripts/start_web.sh                    # backend + free quick tunnel
 ./scripts/start_web.sh --no-tunnel        # local only
+./scripts/start_web.sh --require-tunnel   # fail instead of local fallback
 ./scripts/start_web.sh --port 8001        # custom internal port
 ./scripts/start_web.sh --no-auth          # disable token auth
 CLOUDFLARE_TUNNEL_TOKEN=… ./scripts/start_web.sh   # named tunnel
 ```
 
 `start_web.sh` binds uvicorn to `127.0.0.1` only, waits for `/api/health`, then
-starts `cloudflared tunnel --url http://127.0.0.1:<port>`. It prints:
+starts `cloudflared tunnel --url http://127.0.0.1:<port>`. If `cloudflared` is
+missing it downloads it into `.bin/cloudflared` automatically. It prints:
 
 ```
 Local URL : http://127.0.0.1:8000
-Public URL: https://<random>.trycloudflare.com
+Cloudflare Tunnel URL: https://<random>.trycloudflare.com
 Access token: <token>
 ```
+
+When the tunnel is active, the React header also shows a clickable **Tunnel**
+badge pointing at the public URL; the URL is published via `/api/meta` and
+`/api/tunnel` from `.web_data/tunnel_url`.
 
 Press `Ctrl+C` to stop the backend and tunnel together. Logs live in
 `.web_logs/backend.log` and `.web_logs/tunnel.log`.
@@ -134,7 +140,7 @@ Environment variables (all optional):
 | `LLMOG_WEB_PORT` | `8000` | Bind port |
 | `LLMOG_WEB_TOKEN` | — | Access token override |
 | `LLMOG_WEB_DIST` | `web/dist` | SPA build directory |
-| `LLMOG_WEB_DATA` | `.web_data` | Uploads, settings, token, video jobs |
+| `LLMOG_WEB_DATA` | `.web_data` | Uploads, settings, token, tunnel URL, video jobs |
 | `LLMOG_RUNS_DIR` | `gui_runs` | Batch run output directory |
 | `LLMOG_MAX_UPLOAD_MB` | `64` | Per-image upload limit |
 | `LLMOG_MAX_BATCH_IMAGES` | `200` | Max images per batch |
@@ -154,7 +160,7 @@ layout: `gui_runs/run_<id>/<stem>/` with `original*`, `best_annotated.jpg`,
 
 | Area | Endpoints |
 | --- | --- |
-| Meta | `GET /api/health`, `GET /api/meta`, `GET /api/sample-image` |
+| Meta | `GET /api/health`, `GET /api/meta`, `GET /api/sample-image`, `GET /api/tunnel` |
 | Auth | `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout` |
 | Settings | `GET/PUT /api/settings`, `POST /api/settings/test-endpoint` |
 | Server | `GET /api/server/status`, `POST /api/server/start`, `POST /api/server/stop`, `GET/DELETE /api/server/logs`, `GET /api/server/events` |

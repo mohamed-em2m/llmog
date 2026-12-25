@@ -5,6 +5,7 @@
 #
 #   ./scripts/start_web.sh                 # local + public quick tunnel
 #   ./scripts/start_web.sh --no-tunnel     # local only
+#   ./scripts/start_web.sh --require-tunnel # fail if tunnel is unavailable
 #   ./scripts/start_web.sh --no-auth       # disable token auth
 #   ./scripts/start_web.sh --port 8001     # custom internal port
 #   CLOUDFLARE_TUNNEL_TOKEN=… ./scripts/start_web.sh   # named tunnel
@@ -20,6 +21,7 @@ HOST="127.0.0.1"
 PORT="8000"
 AUTH=1
 TUNNEL=1
+REQUIRE_TUNNEL=0
 NAMED_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
 
 while [[ $# -gt 0 ]]; do
@@ -36,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --port=*) PORT="${1#*=}" ;;
     --no-auth) AUTH=0 ;;
     --no-tunnel) TUNNEL=0 ;;
+    --require-tunnel) TUNNEL=1; REQUIRE_TUNNEL=1 ;;
     --named-token)
       shift
       NAMED_TOKEN="${1:-}"
@@ -51,6 +54,30 @@ log()  { printf '\033[1;36m[start]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[start]\033[0m %s\n' "$*" >&2; }
 fail() { printf '\033[1;31m[start]\033[0m %s\n' "$*" >&2; exit 1; }
 
+download_cloudflared() {
+  local arch cf_arch url dest
+  dest="$ROOT/.bin/cloudflared"
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64) cf_arch="amd64" ;;
+    aarch64|arm64) cf_arch="arm64" ;;
+    *) warn "Unsupported architecture for cloudflared: $arch"; return 1 ;;
+  esac
+  url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${cf_arch}"
+  mkdir -p "$ROOT/.bin"
+  log "Downloading cloudflared…"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$url" -o "$dest" || return 1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q "$url" -O "$dest" || return 1
+  else
+    warn "Neither curl nor wget is available to download cloudflared."
+    return 1
+  fi
+  chmod +x "$dest"
+  "$dest" --version >/dev/null 2>&1
+}
+
 PY="$ROOT/.venv/bin/python"
 [[ -x "$PY" ]] || fail "Virtualenv missing. Run ./scripts/setup_web.sh first."
 
@@ -60,7 +87,9 @@ if [[ ! -f "$ROOT/web/dist/index.html" ]]; then
   (cd "$ROOT/web" && npm run build) || fail "Frontend build failed."
 fi
 
-mkdir -p "$ROOT/.web_logs"
+mkdir -p "$ROOT/.web_logs" "$ROOT/.web_data"
+PUBLIC_URL_FILE="$ROOT/.web_data/tunnel_url"
+rm -f "$PUBLIC_URL_FILE"
 
 # ── Auth token ──────────────────────────────────────────────────────────────
 TOKEN_FILE="$ROOT/.web_data/web_token"
@@ -84,6 +113,7 @@ fi
 BACKEND_PID=""
 TUNNEL_PID=""
 cleanup() {
+  rm -f "$PUBLIC_URL_FILE" 2>/dev/null || true
   [[ -n "$TUNNEL_PID" ]] && kill "$TUNNEL_PID" 2>/dev/null || true
   [[ -n "$BACKEND_PID" ]] && kill "$BACKEND_PID" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -117,8 +147,15 @@ if [[ "$TUNNEL" -eq 1 ]]; then
   if [[ ! -x "$CF" ]]; then
     if command -v cloudflared >/dev/null 2>&1; then
       CF="$(command -v cloudflared)"
+    elif download_cloudflared; then
+      CF="$ROOT/.bin/cloudflared"
+      log "cloudflared installed at .bin/cloudflared."
     else
-      warn "cloudflared not found; running local only. Re-run setup_web.sh."
+      warn "cloudflared not found and could not be downloaded."
+      if [[ "$REQUIRE_TUNNEL" -eq 1 ]]; then
+        fail "Cloudflare tunnel is required but cloudflared is unavailable."
+      fi
+      warn "Running local only; re-run setup_web.sh to install cloudflared."
       TUNNEL=0
     fi
   fi
@@ -147,8 +184,13 @@ if [[ "$TUNNEL" -eq 1 ]]; then
     done
     if [[ "$NAMED_READY" -eq 1 ]]; then
       log "Named tunnel connected (public hostname is managed in Cloudflare)."
-    elif kill -0 "$TUNNEL_PID" 2>/dev/null; then
-      warn "Named tunnel did not confirm a connection within 30s. Check .web_logs/tunnel.log."
+    else
+      if kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        warn "Named tunnel did not confirm a connection within 30s. Check .web_logs/tunnel.log."
+      fi
+      if [[ "$REQUIRE_TUNNEL" -eq 1 ]]; then
+        fail "Cloudflare tunnel is required but did not connect."
+      fi
     fi
   else
     log "Starting free Cloudflare quick tunnel…"
@@ -167,9 +209,28 @@ if [[ "$TUNNEL" -eq 1 ]]; then
       sleep 0.5
     done
     if [[ -n "$PUBLIC_URL" ]]; then
-      log "Public tunnel ready: $PUBLIC_URL"
+      TUNNEL_CONNECTED=0
+      for _ in $(seq 1 30); do
+        if grep -q 'Registered tunnel connection' "$ROOT/.web_logs/tunnel.log" 2>/dev/null; then
+          TUNNEL_CONNECTED=1
+          break
+        fi
+        if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+          break
+        fi
+        sleep 0.5
+      done
+      printf '%s\n' "$PUBLIC_URL" >"$PUBLIC_URL_FILE"
+      if [[ "$TUNNEL_CONNECTED" -eq 1 ]]; then
+        log "Public tunnel ready: $PUBLIC_URL"
+      else
+        log "Public tunnel created: $PUBLIC_URL (connection still starting; check .web_logs/tunnel.log if unreachable)"
+      fi
     else
       warn "Tunnel did not report a public URL. Check .web_logs/tunnel.log."
+      if [[ "$REQUIRE_TUNNEL" -eq 1 ]]; then
+        fail "Cloudflare tunnel is required but no public URL was reported."
+      fi
     fi
   fi
 fi
@@ -178,9 +239,9 @@ echo
 echo "──────────────────────────────────────────────────────────────────────"
 echo "  Local URL : http://$HOST:$PORT"
 if [[ -n "$PUBLIC_URL" ]]; then
-  echo "  Public URL: $PUBLIC_URL"
+  echo "  Cloudflare Tunnel URL: $PUBLIC_URL"
 else
-  echo "  Public URL: (disabled)"
+  echo "  Cloudflare Tunnel URL: (disabled)"
 fi
 if [[ "$AUTH" -eq 1 ]]; then
   echo "  Access token: $LLMOG_WEB_TOKEN"

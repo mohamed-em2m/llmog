@@ -137,6 +137,7 @@ export interface Meta {
   denoise_methods: string[];
   limits: { max_upload_mb: number; max_batch_images: number; max_image_edge: number };
   sample_image_url: string;
+  public_url?: string;
 }
 
 export interface UploadItem {

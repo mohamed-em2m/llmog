@@ -7,7 +7,7 @@ import copy
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from api import settings_store
+from api import config, settings_store
 from api.main import app
 from api.routers import server as server_router
 from api.services import batch_service
@@ -64,3 +64,32 @@ def test_batch_image_detail_exposes_round_detections(monkeypatch):
     assert detail["rounds"][0]["detections"] == [det]
     assert detail["rounds"][0]["detections_count"] == 1
     assert detail["rounds"][0]["raw_text"] == "<answer>[]</answer>"
+
+
+def test_public_url_reads_tunnel_file_and_env_override(tmp_path, monkeypatch):
+    url_file = tmp_path / "tunnel_url"
+    url_file.write_text(" https://quick.trycloudflare.com \n", encoding="utf-8")
+    monkeypatch.setattr(config, "TUNNEL_URL_FILE", url_file)
+    monkeypatch.delenv("LLMOG_PUBLIC_URL", raising=False)
+
+    assert config.public_url() == "https://quick.trycloudflare.com"
+
+    monkeypatch.setenv("LLMOG_PUBLIC_URL", "https://tunnel.example.com")
+    assert config.public_url() == "https://tunnel.example.com"
+
+    url_file.unlink()
+    monkeypatch.delenv("LLMOG_PUBLIC_URL")
+    assert config.public_url() == ""
+
+
+def test_tunnel_endpoint_reports_public_url(monkeypatch):
+    monkeypatch.setattr(settings_store, "get_token", lambda: "")
+    monkeypatch.setattr(config, "public_url", lambda: "https://quick.trycloudflare.com")
+    with TestClient(app) as client:
+        res = client.get("/api/tunnel")
+
+    assert res.status_code == 200
+    assert res.json() == {
+        "url": "https://quick.trycloudflare.com",
+        "provider": "cloudflare",
+    }

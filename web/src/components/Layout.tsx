@@ -17,6 +17,7 @@ import {
 import { useApp } from "../state/AppContext";
 import { cx } from "../lib/format";
 import { ServerHealthBadge } from "./ServerHealthBadge";
+import { TunnelBadge } from "./TunnelBadge";
 import { IconButton } from "./ui";
 
 const NAV = [
@@ -203,8 +204,11 @@ export function Layout() {
               {active.title}
             </div>
           </div>
-          <div className="hidden items-center gap-2 sm:flex">
-            <ServerHealthBadge />
+          <div className="flex items-center gap-2">
+            <TunnelBadge />
+            <div className="hidden items-center gap-2 sm:flex">
+              <ServerHealthBadge />
+            </div>
           </div>
         </header>
 

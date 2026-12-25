@@ -60,7 +60,14 @@ def meta() -> dict:
             "max_image_edge": config.MAX_IMAGE_EDGE,
         },
         "sample_image_url": "/api/sample-image",
+        "public_url": config.public_url(),
     }
+
+
+@router.get("/tunnel")
+def tunnel() -> dict:
+    url = config.public_url()
+    return {"url": url, "provider": "cloudflare" if url else ""}
 
 
 @router.get("/sample-image")

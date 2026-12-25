@@ -36,6 +36,7 @@ UPLOAD_DIR = WEB_DATA_DIR / "uploads"
 VIDEO_JOB_DIR = WEB_DATA_DIR / "video_jobs"
 SETTINGS_FILE = WEB_DATA_DIR / "web_settings.json"
 SESSION_COOKIE = "llmog_web_session"
+TUNNEL_URL_FILE = WEB_DATA_DIR / "tunnel_url"
 
 # ── Limits ────────────────────────────────────────────────────────────────
 MAX_UPLOAD_MB = _env_int("LLMOG_MAX_UPLOAD_MB", 64)
@@ -50,4 +51,11 @@ def ensure_dirs() -> None:
 
 
 def public_url() -> str:
-    return os.environ.get("LLMOG_PUBLIC_URL", "").strip()
+    """Return the public tunnel URL, if one is configured or active."""
+    env_url = os.environ.get("LLMOG_PUBLIC_URL", "").strip()
+    if env_url:
+        return env_url
+    try:
+        return TUNNEL_URL_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
