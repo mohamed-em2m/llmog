@@ -16,7 +16,7 @@ import type { CategoryStrategy, ClassifyResult, DrawSettings } from "../lib/type
 import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
 import { DrawCanvas } from "../components/DrawCanvas";
 import { DetectionViewer } from "../components/DetectionViewer";
-import { useRegionHistory } from "../lib/useRegionHistory";
+import { useRegionHistory, type Region } from "../lib/useRegionHistory";
 import {
   Badge,
   Button,
@@ -42,6 +42,7 @@ export function DrawPage() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ClassifyResult | null>(null);
   const [activeTab, setActiveTab] = useState<"rows" | "yolo">("rows");
+  const [autoMode, setAutoMode] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -71,8 +72,8 @@ export function DrawPage() {
     }
   };
 
-  const run = async () => {
-    if (!image || !category || !draw || !history.regions.length) {
+  const recognize = async (regions: Region[]) => {
+    if (!image || !category || !draw || !regions.length) {
       toast("Upload an image and draw at least one region.", "error");
       return;
     }
@@ -90,7 +91,7 @@ export function DrawPage() {
       });
       const res = await classifyRegions({
         image_base64: image.src,
-        regions: history.regions.map((r) => ({ x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 })),
+        regions: regions.map((r) => ({ x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 })),
         classes: category.classes,
         definitions: category.definitions,
         mode: category.strategy as CategoryStrategy,
@@ -105,6 +106,11 @@ export function DrawPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleAdd = (region: Region) => {
+    history.add(region);
+    if (autoMode) void recognize([...history.regions, region]);
   };
 
   const yoloDownload = () => {
@@ -139,7 +145,7 @@ export function DrawPage() {
         <DrawCanvas
           imageSrc={image?.src || null}
           regions={history.regions}
-          onAdd={history.add}
+          onAdd={handleAdd}
           onRemove={history.remove}
           onClear={history.clear}
           onUndo={history.undo}
@@ -168,7 +174,11 @@ export function DrawPage() {
             title="Draw & classify"
             subtitle={`${history.regions.length} region(s) drawn · ${image?.name || "no image"}`}
             actions={
-              <Button onClick={run} loading={busy} disabled={!history.regions.length || !image}>
+              <Button
+                onClick={() => void recognize(history.regions)}
+                loading={busy}
+                disabled={!history.regions.length || !image}
+              >
                 <Play size={14} /> Recognize
               </Button>
             }
@@ -183,6 +193,22 @@ export function DrawPage() {
           </div>
 
           <div className="mt-4 flex flex-col gap-3 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+            <div>
+              <div className="label">Workflow mode</div>
+              <Segmented
+                value={autoMode ? "auto" : "manual"}
+                onChange={(v) => setAutoMode(v === "auto")}
+                options={[
+                  { value: "manual", label: "Manual" },
+                  { value: "auto", label: "Auto-recognize on draw" },
+                ]}
+              />
+              <div className="hint">
+                {autoMode
+                  ? "Each new box, circle or stroke is classified immediately."
+                  : "Draw regions freely, then click Recognize."}
+              </div>
+            </div>
             <RangeField
               label="Confidence threshold"
               value={draw.confidence}

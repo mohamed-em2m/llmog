@@ -174,6 +174,12 @@ def events():
             initial = _snapshot()
         try:
             yield f"data: {json.dumps(initial)}\n\n"
+            if not initial.get("starting") and initial.get("phase") in (
+                "running",
+                "stopped",
+                "error",
+            ):
+                return
             loop = asyncio.get_running_loop()
             while True:
                 try:

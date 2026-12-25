@@ -610,6 +610,7 @@ def image_detail(
                 "feedback": r.get("feedback"),
                 "raw_text": r.get("raw_text"),
                 "parse_error": r.get("parse_error"),
+                "detections": r.get("detections") or [],
                 "detections_count": len(r.get("detections") or []),
             }
             for r in rounds

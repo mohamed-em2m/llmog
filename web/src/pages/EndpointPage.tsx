@@ -19,7 +19,9 @@ import {
   getServerStatus,
   startServer,
   stopServer,
+  subscribeSse,
   testEndpoint,
+  withToken,
 } from "../lib/api";
 import type { LocalServerSettings, ServerStatus } from "../lib/types";
 import {
@@ -35,7 +37,14 @@ import {
   TextInput,
   Toggle,
 } from "../components/ui";
-import { formatDuration, formatTime } from "../lib/format";
+import { downloadUrl, formatDuration, formatTime } from "../lib/format";
+
+interface StartSnapshot {
+  phase: string;
+  starting: boolean;
+  messages: { ts: number; text: string }[];
+  error: string | null;
+}
 
 const BACKENDS = [
   { label: "llama.cpp (native binary)", value: "llama_cpp" },
@@ -53,6 +62,7 @@ export function EndpointPage() {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [startEvents, setStartEvents] = useState<StartSnapshot | null>(null);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     message: string;
@@ -60,6 +70,9 @@ export function EndpointPage() {
     model_available?: boolean;
   } | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
+  const eventsStopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => eventsStopRef.current?.(), []);
 
   useEffect(() => {
     if (!settings) return;
@@ -120,10 +133,26 @@ export function EndpointPage() {
   const start = async () => {
     if (!local) return;
     setStarting(true);
+    setStartEvents(null);
+    eventsStopRef.current?.();
     try {
       const res = await startServer({ ...local, backend: local.backend });
       toast(res.message, res.ok ? "info" : "error");
       await refreshStatus();
+      if (res.ok) {
+        eventsStopRef.current = subscribeSse<StartSnapshot>(
+          "/api/server/events",
+          (snap) => {
+            setStartEvents(snap);
+            if (!snap.starting && ["running", "stopped", "error"].includes(snap.phase)) {
+              eventsStopRef.current?.();
+              eventsStopRef.current = null;
+              void refreshStatus();
+            }
+          },
+          () => undefined,
+        );
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : "Start failed.", "error");
     } finally {
@@ -163,6 +192,10 @@ export function EndpointPage() {
 
   const serverTone = status?.healthy ? "ok" : status?.running ? "warn" : "neutral";
   const serverLabel = status?.healthy ? "Healthy" : status?.running ? "Starting" : "Stopped";
+  const startMessages = startEvents?.messages?.length
+    ? startEvents.messages
+    : status?.start?.messages || [];
+  const startError = startEvents?.error || status?.start?.error;
 
   return (
     <div className="flex flex-col gap-5">
@@ -332,7 +365,14 @@ export function EndpointPage() {
                 <Field label="Preset">
                   <Select
                     value={local.preset}
-                    onChange={(e) => setLocal({ ...local, preset: e.target.value })}
+                    onChange={(e) => {
+                      const preset = e.target.value;
+                      setLocal({
+                        ...local,
+                        preset,
+                        model: preset === "custom" ? "" : preset,
+                      });
+                    }}
                   >
                     {(meta?.model_presets || []).map((preset) => (
                       <option key={preset} value={preset}>
@@ -349,89 +389,96 @@ export function EndpointPage() {
                     <Field label="Host">
                       <TextInput value={local.host} onChange={(e) => setLocal({ ...local, host: e.target.value })} />
                     </Field>
-                    <Field label="Context size">
-                      <TextInput
-                        type="number"
-                        value={local.ctx_size}
-                        onChange={(e) => setLocal({ ...local, ctx_size: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="GPU layers (-1 = all)">
-                      <TextInput
-                        type="number"
-                        value={local.gpu_layers}
-                        onChange={(e) => setLocal({ ...local, gpu_layers: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="Parallel slots">
-                      <TextInput
-                        type="number"
-                        value={local.parallel_slots}
-                        onChange={(e) => setLocal({ ...local, parallel_slots: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="KV cache type">
-                      <Select
-                        value={local.kv_cache}
-                        onChange={(e) => setLocal({ ...local, kv_cache: e.target.value })}
-                      >
-                        {(meta?.kv_cache_types || ["q4_0"]).map((type) => (
-                          <option key={type} value={type}>
-                            {type}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                    <Field label="Batch size">
-                      <TextInput
-                        type="number"
-                        value={local.batch_size}
-                        onChange={(e) => setLocal({ ...local, batch_size: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="UBatch size">
-                      <TextInput
-                        type="number"
-                        value={local.ubatch_size}
-                        onChange={(e) => setLocal({ ...local, ubatch_size: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="Image min tokens">
-                      <TextInput
-                        type="number"
-                        value={local.image_min_tokens}
-                        onChange={(e) => setLocal({ ...local, image_min_tokens: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="Image max tokens">
-                      <TextInput
-                        type="number"
-                        value={local.image_max_tokens}
-                        onChange={(e) => setLocal({ ...local, image_max_tokens: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="vLLM tensor parallel">
-                      <TextInput
-                        type="number"
-                        value={local.vllm_tp}
-                        onChange={(e) => setLocal({ ...local, vllm_tp: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="vLLM GPU utilisation">
-                      <TextInput
-                        type="number"
-                        step="0.05"
-                        value={local.vllm_gpu_util}
-                        onChange={(e) => setLocal({ ...local, vllm_gpu_util: Number(e.target.value) })}
-                      />
-                    </Field>
-                    <Field label="vLLM max sequences">
-                      <TextInput
-                        type="number"
-                        value={local.vllm_max_seq}
-                        onChange={(e) => setLocal({ ...local, vllm_max_seq: Number(e.target.value) })}
-                      />
-                    </Field>
+                    {local.backend === "vllm" ? (
+                      <>
+                        <Field label="vLLM tensor parallel">
+                          <TextInput
+                            type="number"
+                            value={local.vllm_tp}
+                            onChange={(e) => setLocal({ ...local, vllm_tp: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="vLLM GPU utilisation">
+                          <TextInput
+                            type="number"
+                            step="0.05"
+                            value={local.vllm_gpu_util}
+                            onChange={(e) => setLocal({ ...local, vllm_gpu_util: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="vLLM max model length">
+                          <TextInput
+                            type="number"
+                            value={local.vllm_max_seq}
+                            onChange={(e) => setLocal({ ...local, vllm_max_seq: Number(e.target.value) })}
+                          />
+                        </Field>
+                      </>
+                    ) : (
+                      <>
+                        <Field label="Context size">
+                          <TextInput
+                            type="number"
+                            value={local.ctx_size}
+                            onChange={(e) => setLocal({ ...local, ctx_size: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="GPU layers (-1 = all)">
+                          <TextInput
+                            type="number"
+                            value={local.gpu_layers}
+                            onChange={(e) => setLocal({ ...local, gpu_layers: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="Parallel slots">
+                          <TextInput
+                            type="number"
+                            value={local.parallel_slots}
+                            onChange={(e) => setLocal({ ...local, parallel_slots: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="KV cache type">
+                          <Select
+                            value={local.kv_cache}
+                            onChange={(e) => setLocal({ ...local, kv_cache: e.target.value })}
+                          >
+                            {(meta?.kv_cache_types || ["q4_0"]).map((type) => (
+                              <option key={type} value={type}>
+                                {type}
+                              </option>
+                            ))}
+                          </Select>
+                        </Field>
+                        <Field label="Batch size">
+                          <TextInput
+                            type="number"
+                            value={local.batch_size}
+                            onChange={(e) => setLocal({ ...local, batch_size: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="UBatch size">
+                          <TextInput
+                            type="number"
+                            value={local.ubatch_size}
+                            onChange={(e) => setLocal({ ...local, ubatch_size: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="Image min tokens">
+                          <TextInput
+                            type="number"
+                            value={local.image_min_tokens}
+                            onChange={(e) => setLocal({ ...local, image_min_tokens: Number(e.target.value) })}
+                          />
+                        </Field>
+                        <Field label="Image max tokens">
+                          <TextInput
+                            type="number"
+                            value={local.image_max_tokens}
+                            onChange={(e) => setLocal({ ...local, image_max_tokens: Number(e.target.value) })}
+                          />
+                        </Field>
+                      </>
+                    )}
                   </div>
                   <div className="mt-3 grid gap-2 sm:grid-cols-3">
                     <Toggle
@@ -439,12 +486,16 @@ export function EndpointPage() {
                       onChange={(v) => setLocal({ ...local, thinking: v })}
                       label="Thinking mode"
                     />
-                    <Toggle checked={local.mtp} onChange={(v) => setLocal({ ...local, mtp: v })} label="MTP" />
-                    <Toggle
-                      checked={local.disable_log}
-                      onChange={(v) => setLocal({ ...local, disable_log: v })}
-                      label="Disable log"
-                    />
+                    {local.backend !== "vllm" ? (
+                      <>
+                        <Toggle checked={local.mtp} onChange={(v) => setLocal({ ...local, mtp: v })} label="MTP" />
+                        <Toggle
+                          checked={local.disable_log}
+                          onChange={(v) => setLocal({ ...local, disable_log: v })}
+                          label="Disable log"
+                        />
+                      </>
+                    ) : null}
                   </div>
                 </Collapsible>
               </div>
@@ -491,13 +542,18 @@ export function EndpointPage() {
                 </div>
               </div>
             </div>
-            {status?.start?.messages?.length ? (
+            {startMessages.length ? (
               <div className="mt-4 flex flex-col gap-1.5">
-                {status.start.messages.slice(-4).map((msg, i) => (
+                {startMessages.slice(-5).map((msg, i) => (
                   <div key={i} className="text-[11px]" style={{ color: "var(--muted)" }}>
                     <span className="font-semibold">{formatTime(msg.ts)}</span> · {msg.text}
                   </div>
                 ))}
+              </div>
+            ) : null}
+            {startError ? (
+              <div className="mt-2 text-[11px]" style={{ color: "var(--danger)" }}>
+                {startError}
               </div>
             ) : null}
           </Card>
@@ -511,6 +567,15 @@ export function EndpointPage() {
                 <div className="flex items-center gap-1.5">
                   <Button variant="ghost" onClick={loadLogs} className="!px-2 !py-1 text-xs">
                     <Download size={13} /> Load
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      downloadUrl(withToken("/api/server/logs/download"), "llmog-server.log")
+                    }
+                    className="!px-2 !py-1 text-xs"
+                  >
+                    <Download size={13} /> Download
                   </Button>
                   <Button variant="ghost" onClick={clearLogs} className="!px-2 !py-1 text-xs">
                     <Trash2 size={13} /> Clear

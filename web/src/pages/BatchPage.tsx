@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import {
   CheckCircle2,
   CircleDashed,
+  Copy,
   Download,
   FileDown,
   Image as ImageIcon,
@@ -49,8 +50,9 @@ import {
   ProgressBar,
   Segmented,
   Spinner,
+  Toggle,
 } from "../components/ui";
-import { cx, formatTime } from "../lib/format";
+import { copyText, cx, formatTime } from "../lib/format";
 
 type StateTone = "queued" | "running" | "done" | "error" | "cancelled";
 
@@ -87,6 +89,7 @@ export function BatchPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [roundSel, setRoundSel] = useState<string>("best");
   const [detailOpen, setDetailOpen] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
 
   const detailStemRef = useRef<string | null>(null);
   detailStemRef.current = activeStem;
@@ -176,6 +179,11 @@ export function BatchPage() {
     setRoundSel(round);
     if (run && activeStem) void loadDetail(run.id, activeStem, round, true);
   };
+
+  const selectedRoundInfo = useMemo(
+    () => detail?.rounds.find((r) => r.round === detail.selected_round) ?? null,
+    [detail],
+  );
 
   const handleUpload = async (files: File[]) => {
     setUploading(true);
@@ -587,7 +595,9 @@ export function BatchPage() {
           <div className="flex flex-col gap-4 lg:flex-row">
             <div className="min-w-0 flex-1">
               <DetectionViewer
-                imageUrl={withToken(`/api/batch/runs/${run?.id}/images/${encodeURIComponent(detail.stem)}/source?round=${roundSel}`)}
+                imageUrl={withToken(
+                  `/api/batch/runs/${run?.id}/images/${encodeURIComponent(detail.stem)}/source?round=${roundSel}&grid=${showGrid ? "true" : "false"}`,
+                )}
                 annotations={detail.annotations}
                 width={detail.width}
                 height={detail.height}
@@ -625,6 +635,18 @@ export function BatchPage() {
                 />
               </div>
 
+              <div
+                className="rounded-lg border px-3 py-2"
+                style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
+              >
+                <Toggle
+                  checked={showGrid}
+                  onChange={setShowGrid}
+                  label="Show coordinate grid"
+                  hint="Overlay the preprocessing grid on the source image."
+                />
+              </div>
+
               <div className="scroll-thin flex max-h-[300px] flex-col gap-2 overflow-auto">
                 {detail.rounds.map((r) => (
                   <div
@@ -656,6 +678,59 @@ export function BatchPage() {
                   </div>
                 ) : null}
               </div>
+
+              {selectedRoundInfo ? (
+                <details
+                  className="rounded-lg border px-3 py-2"
+                  style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
+                >
+                  <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--text)" }}>
+                    Raw diagnostics · round {selectedRoundInfo.round}
+                  </summary>
+                  {selectedRoundInfo.parse_error ? (
+                    <div
+                      className="mt-2 rounded-md px-2 py-1.5 text-[11px]"
+                      style={{ background: "color-mix(in srgb, var(--danger) 14%, transparent)", color: "var(--text)" }}
+                    >
+                      <div className="font-bold">Parse error</div>
+                      <div className="break-words">{selectedRoundInfo.parse_error}</div>
+                    </div>
+                  ) : null}
+                  <div className="label mt-2">Detector raw output</div>
+                  <pre className="code-block scroll-thin mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[11px]">
+                    {selectedRoundInfo.raw_text || "(no raw response recorded)"}
+                  </pre>
+                </details>
+              ) : null}
+
+              {selectedRoundInfo ? (
+                <details
+                  className="rounded-lg border px-3 py-2"
+                  style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
+                >
+                  <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-bold" style={{ color: "var(--text)" }}>
+                    <span>Detections JSON · round {selectedRoundInfo.round}</span>
+                  </summary>
+                  <div className="mt-1.5 flex justify-end">
+                    <Button
+                      variant="ghost"
+                      className="!px-2 !py-1 text-[11px]"
+                      onClick={() =>
+                        void copyText(
+                          JSON.stringify(selectedRoundInfo.detections || [], null, 2),
+                        ).then((ok) =>
+                          toast(ok ? "Detections JSON copied." : "Copy blocked.", ok ? "success" : "error"),
+                        )
+                      }
+                    >
+                      <Copy size={12} /> Copy
+                    </Button>
+                  </div>
+                  <pre className="code-block scroll-thin mt-1 max-h-44 overflow-auto whitespace-pre-wrap text-[11px]">
+                    {JSON.stringify(selectedRoundInfo.detections || [], null, 2)}
+                  </pre>
+                </details>
+              ) : null}
 
               <Button
                 variant="ghost"

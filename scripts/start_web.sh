@@ -22,16 +22,29 @@ AUTH=1
 TUNNEL=1
 NAMED_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
 
-for arg in "$@"; do
-  case "$arg" in
-    --host) shift; HOST="${1:-127.0.0.1}" ;;
-    --port) shift; PORT="${1:-8000}" ;;
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host)
+      shift
+      HOST="${1:-127.0.0.1}"
+      ;;
+    --host=*) HOST="${1#*=}" ;;
+    --port)
+      shift
+      PORT="${1:-8000}"
+      ;;
+    --port=*) PORT="${1#*=}" ;;
     --no-auth) AUTH=0 ;;
     --no-tunnel) TUNNEL=0 ;;
-    --named-token) shift; NAMED_TOKEN="${1:-}" ;;
+    --named-token)
+      shift
+      NAMED_TOKEN="${1:-}"
+      ;;
+    --named-token=*) NAMED_TOKEN="${1#*=}" ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 log()  { printf '\033[1;36m[start]\033[0m %s\n' "$*"; }
@@ -117,27 +130,47 @@ if [[ "$TUNNEL" -eq 1 ]]; then
     log "Starting named Cloudflare tunnel…"
     "$CF" tunnel --no-autoupdate run --token "$NAMED_TOKEN" \
       >>"$ROOT/.web_logs/tunnel.log" 2>&1 &
+    TUNNEL_PID=$!
+
+    NAMED_READY=0
+    for _ in $(seq 1 60); do
+      if grep -q 'Registered tunnel connection' "$ROOT/.web_logs/tunnel.log" 2>/dev/null; then
+        NAMED_READY=1
+        break
+      fi
+      if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        warn "cloudflared exited early. Last log lines:"
+        tail -n 30 "$ROOT/.web_logs/tunnel.log" >&2 || true
+        break
+      fi
+      sleep 0.5
+    done
+    if [[ "$NAMED_READY" -eq 1 ]]; then
+      log "Named tunnel connected (public hostname is managed in Cloudflare)."
+    elif kill -0 "$TUNNEL_PID" 2>/dev/null; then
+      warn "Named tunnel did not confirm a connection within 30s. Check .web_logs/tunnel.log."
+    fi
   else
     log "Starting free Cloudflare quick tunnel…"
     "$CF" tunnel --no-autoupdate --url "http://$HOST:$PORT" \
       >>"$ROOT/.web_logs/tunnel.log" 2>&1 &
-  fi
-  TUNNEL_PID=$!
+    TUNNEL_PID=$!
 
-  for _ in $(seq 1 60); do
-    PUBLIC_URL="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$ROOT/.web_logs/tunnel.log" 2>/dev/null | head -n1 || true)"
-    [[ -n "$PUBLIC_URL" ]] && break
-    if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
-      warn "cloudflared exited early. Last log lines:"
-      tail -n 30 "$ROOT/.web_logs/tunnel.log" >&2 || true
-      break
+    for _ in $(seq 1 60); do
+      PUBLIC_URL="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.trycloudflare\.com' "$ROOT/.web_logs/tunnel.log" 2>/dev/null | head -n1 || true)"
+      [[ -n "$PUBLIC_URL" ]] && break
+      if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+        warn "cloudflared exited early. Last log lines:"
+        tail -n 30 "$ROOT/.web_logs/tunnel.log" >&2 || true
+        break
+      fi
+      sleep 0.5
+    done
+    if [[ -n "$PUBLIC_URL" ]]; then
+      log "Public tunnel ready: $PUBLIC_URL"
+    else
+      warn "Tunnel did not report a public URL. Check .web_logs/tunnel.log."
     fi
-    sleep 0.5
-  done
-  if [[ -n "$PUBLIC_URL" ]]; then
-    log "Public tunnel ready: $PUBLIC_URL"
-  else
-    warn "Tunnel did not report a public URL. Check .web_logs/tunnel.log."
   fi
 fi
 

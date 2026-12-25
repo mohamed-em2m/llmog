@@ -6,7 +6,7 @@ import type { CategoryStrategy, ClassifyResult, DrawSettings } from "../lib/type
 import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
 import { DrawCanvas } from "../components/DrawCanvas";
 import { DetectionViewer } from "../components/DetectionViewer";
-import { useRegionHistory } from "../lib/useRegionHistory";
+import { useRegionHistory, type Region } from "../lib/useRegionHistory";
 import {
   Badge,
   Button,
@@ -18,6 +18,7 @@ import {
   Segmented,
   Select,
   Spinner,
+  Toggle,
 } from "../components/ui";
 import { fileToDataUrl } from "../lib/format";
 
@@ -33,10 +34,11 @@ export function RealtimeDrawPage() {
   const [draw, setDraw] = useState<DrawSettings | null>(null);
   const [result, setResult] = useState<ClassifyResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const [autoLive, setAutoLive] = useState(false);
+  const [autoRecognize, setAutoRecognize] = useState(false);
+  const [stopOnFreeze, setStopOnFreeze] = useState(false);
   const history = useRegionHistory();
-  const liveRef = useRef(false);
-  liveRef.current = autoLive;
+  const stopOnFreezeRef = useRef(false);
+  stopOnFreezeRef.current = stopOnFreeze;
 
   useEffect(() => {
     if (!settings) return;
@@ -104,7 +106,7 @@ export function RealtimeDrawPage() {
     setFrozen({ src, live: true });
     history.reset();
     setResult(null);
-    if (liveRef.current) {
+    if (stopOnFreezeRef.current) {
       stopCamera();
     }
   };
@@ -120,9 +122,9 @@ export function RealtimeDrawPage() {
     }
   };
 
-  const recognize = async () => {
+  const recognize = async (regions: Region[]) => {
     if (!frozen || !category || !draw) return;
-    if (!history.regions.length) {
+    if (!regions.length) {
       toast("Draw at least one region.", "error");
       return;
     }
@@ -134,7 +136,7 @@ export function RealtimeDrawPage() {
       });
       const res = await classifyRegions({
         image_base64: frozen.src,
-        regions: history.regions.map((r) => ({ x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 })),
+        regions: regions.map((r) => ({ x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 })),
         classes: category.classes,
         definitions: category.definitions,
         mode: category.strategy as CategoryStrategy,
@@ -149,6 +151,11 @@ export function RealtimeDrawPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleAdd = (region: Region) => {
+    history.add(region);
+    if (autoRecognize) void recognize([...history.regions, region]);
   };
 
   if (!settings || !meta || !category || !draw) {
@@ -215,7 +222,7 @@ export function RealtimeDrawPage() {
         <DrawCanvas
           imageSrc={frozen?.src || null}
           regions={history.regions}
-          onAdd={history.add}
+          onAdd={handleAdd}
           onRemove={history.remove}
           onClear={history.clear}
           onUndo={history.undo}
@@ -243,7 +250,11 @@ export function RealtimeDrawPage() {
             title="Capture & recognize"
             subtitle={`${history.regions.length} region(s) drawn`}
             actions={
-              <Button onClick={recognize} loading={busy} disabled={!history.regions.length || !frozen}>
+              <Button
+                onClick={() => void recognize(history.regions)}
+                loading={busy}
+                disabled={!history.regions.length || !frozen}
+              >
                 <Play size={14} /> Recognize
               </Button>
             }
@@ -275,14 +286,23 @@ export function RealtimeDrawPage() {
                 <option value="batched">Batched</option>
               </Select>
             </Field>
-            <Segmented
-              value={autoLive ? "auto" : "manual"}
-              onChange={(v) => setAutoLive(v === "auto")}
-              options={[
-                { value: "manual", label: "Manual" },
-                { value: "auto", label: "Stop camera on freeze" },
-              ]}
+            <Toggle
+              checked={autoRecognize}
+              onChange={setAutoRecognize}
+              label="Auto-recognize on draw"
+              hint="Classify each new region immediately after it is drawn."
             />
+            <div>
+              <div className="label">Camera after freeze</div>
+              <Segmented
+                value={stopOnFreeze ? "stop" : "keep"}
+                onChange={(v) => setStopOnFreeze(v === "stop")}
+                options={[
+                  { value: "keep", label: "Keep running" },
+                  { value: "stop", label: "Stop camera" },
+                ]}
+              />
+            </div>
           </div>
         </Card>
 

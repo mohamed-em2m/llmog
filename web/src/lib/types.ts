@@ -189,6 +189,7 @@ export interface RoundInfo {
   feedback: string;
   raw_text?: string;
   parse_error?: string | null;
+  detections?: unknown[];
   detections_count?: number;
 }
 

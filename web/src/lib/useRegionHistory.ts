@@ -1,20 +1,63 @@
 import { useCallback, useRef, useState } from "react";
 
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export type RegionKind = "box" | "ellipse" | "brush";
+
 export interface Region {
   id: string;
   x1: number;
   y1: number;
   x2: number;
   y2: number;
+  kind?: RegionKind;
+  points?: Point[];
 }
 
 let counter = 1;
-export function makeRegion(x1: number, y1: number, x2: number, y2: number): Region {
+export function makeRegion(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  extra?: { kind?: RegionKind; points?: Point[] },
+): Region {
   const nx1 = Math.min(x1, x2);
   const ny1 = Math.min(y1, y2);
   const nx2 = Math.max(x1, x2);
   const ny2 = Math.max(y1, y2);
-  return { id: `r${counter++}`, x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
+  return {
+    id: `r${counter++}`,
+    x1: nx1,
+    y1: ny1,
+    x2: nx2,
+    y2: ny2,
+    ...(extra?.kind ? { kind: extra.kind } : {}),
+    ...(extra?.points ? { points: extra.points } : {}),
+  };
+}
+
+export function boundsFromPoints(points: Point[]): {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+} {
+  if (!points.length) return { x1: 0, y1: 0, x2: 0, y2: 0 };
+  let x1 = points[0].x;
+  let y1 = points[0].y;
+  let x2 = points[0].x;
+  let y2 = points[0].y;
+  for (const p of points) {
+    if (p.x < x1) x1 = p.x;
+    if (p.y < y1) y1 = p.y;
+    if (p.x > x2) x2 = p.x;
+    if (p.y > y2) y2 = p.y;
+  }
+  return { x1, y1, x2, y2 };
 }
 
 export function useRegionHistory() {

@@ -1,22 +1,53 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Brush,
+  Circle,
   Eraser,
+  Image as ImageIcon,
   ImagePlus,
-  MousePointerSquareDashed,
+  Maximize,
   Redo2,
+  RotateCcw,
+  Square,
   Trash2,
   Undo2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
-import { makeRegion, type Region } from "../lib/useRegionHistory";
+import { withToken } from "../lib/api";
+import {
+  boundsFromPoints,
+  makeRegion,
+  type Point,
+  type Region,
+} from "../lib/useRegionHistory";
+import { cx } from "../lib/format";
 import { Button, EmptyState, IconButton } from "./ui";
 
+type Tool = "box" | "ellipse" | "brush" | "erase";
+
+type Drawing =
+  | { kind: "box" | "ellipse"; sx: number; sy: number; ex: number; ey: number }
+  | { kind: "brush"; points: Point[] };
+
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 15;
+
+const TOOLS: { value: Tool; label: string; icon: typeof Square }[] = [
+  { value: "box", label: "Box", icon: Square },
+  { value: "ellipse", label: "Circle / ellipse", icon: Circle },
+  { value: "brush", label: "Brush", icon: Brush },
+  { value: "erase", label: "Eraser", icon: Eraser },
+];
+
 /**
- * Canvas editor used by Draw & Recognize. Accepts an image data URL (or remote
- * URL) and reports pixel-space regions drawn by the user.
+ * Canvas editor used by Draw & Recognize and Real-Time Draw. Accepts an image
+ * data URL (or remote URL) and reports pixel-space regions drawn by the user.
  *
  * Coordinates are kept in the *natural* image pixel space so the API receives
- * the same numbers the Gradio canvas would send.
+ * the same numbers the Gradio canvas would send. Supports box, ellipse, brush
+ * and eraser tools, zoom/pan, drag-drop, clipboard paste and sample loading.
  */
 export function DrawCanvas({
   imageSrc,
@@ -47,12 +78,17 @@ export function DrawCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const panRef = useRef<{ sx: number; sy: number; panX: number; panY: number } | null>(null);
+  const erasingRef = useRef(false);
+
   const [natural, setNatural] = useState({ w: 0, h: 0 });
   const [loaded, setLoaded] = useState(false);
-  const [drawing, setDrawing] = useState<{ sx: number; sy: number; ex: number; ey: number } | null>(
-    null,
-  );
-  const [mode, setMode] = useState<"draw" | "erase">("draw");
+  const [drawing, setDrawing] = useState<Drawing | null>(null);
+  const [tool, setTool] = useState<Tool>("box");
+  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
+  const [panning, setPanning] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [loadingSample, setLoadingSample] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,11 +101,14 @@ export function DrawCanvas({
     }
     setLoaded(false);
     setImgError(null);
+    setDrawing(null);
+    panRef.current = null;
     const img = new Image();
     img.decoding = "async";
     img.onload = () => {
       imageRef.current = img;
       setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+      setView({ zoom: 1, panX: 0, panY: 0 });
       setLoaded(true);
     };
     img.onerror = () => {
@@ -83,6 +122,19 @@ export function DrawCanvas({
       img.onerror = null;
     };
   }, [imageSrc]);
+
+  const transform = useCallback(
+    (rectW: number, rectH: number) => {
+      const w = natural.w || 1;
+      const h = natural.h || 1;
+      const base = Math.min(rectW / w, rectH / h);
+      const scale = base * view.zoom;
+      const ox = (rectW - w * scale) / 2 + view.panX;
+      const oy = (rectH - h * scale) / 2 + view.panY;
+      return { scale, ox, oy };
+    },
+    [natural, view],
+  );
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -105,10 +157,7 @@ export function DrawCanvas({
 
     const w = natural.w || 1;
     const h = natural.h || 1;
-    const scale = Math.min(cw / w, ch / h);
-    const ox = (cw - w * scale) / 2;
-    const oy = (ch - h * scale) / 2;
-
+    const { scale, ox, oy } = transform(cw, ch);
     const img = imageRef.current;
     if (img) ctx.drawImage(img, ox, oy, w * scale, h * scale);
 
@@ -117,6 +166,14 @@ export function DrawCanvas({
     ctx.font = "12px Inter, sans-serif";
     ctx.textBaseline = "top";
 
+    const drawLabel = (lx: number, ly: number, text: string) => {
+      const tw = ctx.measureText(text).width + 10;
+      ctx.fillStyle = "#e8622a";
+      ctx.fillRect(lx, ly, tw, 18);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(text, lx + 5, ly + 3);
+    };
+
     regions.forEach((region, index) => {
       const x = ox + region.x1 * scale;
       const y = oy + region.y1 * scale;
@@ -124,28 +181,61 @@ export function DrawCanvas({
       const rh = (region.y2 - region.y1) * scale;
       ctx.strokeStyle = "#e8622a";
       ctx.fillStyle = "rgba(232, 98, 42, 0.16)";
-      ctx.fillRect(x, y, rw, rh);
-      ctx.strokeRect(x, y, rw, rh);
-      const label = String(index + 1);
-      const tw = ctx.measureText(label).width + 10;
-      ctx.fillStyle = "#e8622a";
-      ctx.fillRect(x, y, tw, 18);
-      ctx.fillStyle = "#fff";
-      ctx.fillText(label, x + 5, y + 3);
+      ctx.lineWidth = 2;
+      if (region.kind === "ellipse") {
+        ctx.beginPath();
+        ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(rw / 2, 0.5), Math.max(rh / 2, 0.5), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (region.kind === "brush" && region.points?.length) {
+        ctx.beginPath();
+        region.points.forEach((p, i) => {
+          const px = ox + p.x * scale;
+          const py = oy + p.y * scale;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.lineWidth = Math.max(2, 3 * Math.sqrt(view.zoom));
+        ctx.stroke();
+      } else {
+        ctx.fillRect(x, y, rw, rh);
+        ctx.strokeRect(x, y, rw, rh);
+      }
+      drawLabel(x, y, String(index + 1));
     });
 
     if (drawing) {
-      const x = ox + Math.min(drawing.sx, drawing.ex) * scale;
-      const y = oy + Math.min(drawing.sy, drawing.ey) * scale;
-      const rw = Math.abs(drawing.ex - drawing.sx) * scale;
-      const rh = Math.abs(drawing.ey - drawing.sy) * scale;
-      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2;
       ctx.strokeStyle = "#f5c842";
-      ctx.strokeRect(x, y, rw, rh);
-      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(245, 200, 66, 0.12)";
+      if (drawing.kind === "brush") {
+        ctx.beginPath();
+        drawing.points.forEach((p, i) => {
+          const px = ox + p.x * scale;
+          const py = oy + p.y * scale;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+      } else {
+        const x = ox + Math.min(drawing.sx, drawing.ex) * scale;
+        const y = oy + Math.min(drawing.sy, drawing.ey) * scale;
+        const rw = Math.abs(drawing.ex - drawing.sx) * scale;
+        const rh = Math.abs(drawing.ey - drawing.sy) * scale;
+        ctx.setLineDash([6, 4]);
+        if (drawing.kind === "ellipse") {
+          ctx.beginPath();
+          ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(rw / 2, 0.5), Math.max(rh / 2, 0.5), 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(x, y, rw, rh);
+        }
+        ctx.setLineDash([]);
+      }
     }
     ctx.restore();
-  }, [drawing, natural, regions]);
+  }, [drawing, natural, regions, transform, view.zoom]);
 
   useEffect(() => {
     draw();
@@ -156,15 +246,74 @@ export function DrawCanvas({
     return () => observer.disconnect();
   }, [draw]);
 
+  const zoomAt = useCallback(
+    (factor: number, clientX?: number, clientY?: number) => {
+      const wrap = wrapRef.current;
+      if (!wrap) return;
+      const rect = wrap.getBoundingClientRect();
+      const cx = clientX !== undefined ? clientX - rect.left : rect.width / 2;
+      const cy = clientY !== undefined ? clientY - rect.top : rect.height / 2;
+      const w = natural.w || 1;
+      const h = natural.h || 1;
+      setView((prev) => {
+        const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev.zoom * factor));
+        if (nextZoom === prev.zoom) return prev;
+        const base = Math.min(rect.width / w, rect.height / h);
+        const prevScale = base * prev.zoom;
+        const prevOx = (rect.width - w * prevScale) / 2 + prev.panX;
+        const prevOy = (rect.height - h * prevScale) / 2 + prev.panY;
+        const ix = (cx - prevOx) / prevScale;
+        const iy = (cy - prevOy) / prevScale;
+        const nextScale = base * nextZoom;
+        return {
+          zoom: nextZoom,
+          panX: cx - (rect.width - w * nextScale) / 2 - ix * nextScale,
+          panY: cy - (rect.height - h * nextScale) / 2 - iy * nextScale,
+        };
+      });
+    },
+    [natural],
+  );
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!imageRef.current) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      zoomAt(factor, e.clientX, e.clientY);
+    };
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => wrap.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            onUpload(file);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [onUpload]);
+
   const toImage = (clientX: number, clientY: number) => {
     const wrap = wrapRef.current;
     if (!wrap) return { x: 0, y: 0 };
     const rect = wrap.getBoundingClientRect();
     const w = natural.w || 1;
     const h = natural.h || 1;
-    const scale = Math.min(rect.width / w, rect.height / h);
-    const ox = (rect.width - w * scale) / 2;
-    const oy = (rect.height - h * scale) / 2;
+    const { scale, ox, oy } = transform(rect.width, rect.height);
     const x = (clientX - rect.left - ox) / scale;
     const y = (clientY - rect.top - oy) / scale;
     return {
@@ -183,31 +332,116 @@ export function DrawCanvas({
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (!loaded) return;
+    if (e.button === 1) {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      panRef.current = { sx: e.clientX, sy: e.clientY, panX: view.panX, panY: view.panY };
+      setPanning(true);
+      return;
+    }
+    if (e.button !== 0) return;
     const { x, y } = toImage(e.clientX, e.clientY);
-    if (mode === "erase") {
+    if (tool === "erase") {
+      erasingRef.current = true;
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
       const id = hitTest(x, y);
       if (id) onRemove(id);
       return;
     }
-    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-    setDrawing({ sx: x, sy: y, ex: x, ey: y });
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    if (tool === "brush") {
+      setDrawing({ kind: "brush", points: [{ x, y }] });
+    } else {
+      setDrawing({ kind: tool, sx: x, sy: y, ex: x, ey: y });
+    }
   };
+
   const onPointerMove = (e: React.PointerEvent) => {
+    const pan = panRef.current;
+    if (pan) {
+      setView((prev) => ({
+        ...prev,
+        panX: pan.panX + (e.clientX - pan.sx),
+        panY: pan.panY + (e.clientY - pan.sy),
+      }));
+      return;
+    }
+    if (!loaded) return;
+    if (erasingRef.current && tool === "erase") {
+      const { x, y } = toImage(e.clientX, e.clientY);
+      const id = hitTest(x, y);
+      if (id) onRemove(id);
+      return;
+    }
     if (!drawing) return;
     const { x, y } = toImage(e.clientX, e.clientY);
-    setDrawing((prev) => (prev ? { ...prev, ex: x, ey: y } : prev));
+    setDrawing((prev) => {
+      if (!prev) return prev;
+      if (prev.kind === "brush") {
+        const last = prev.points[prev.points.length - 1];
+        if (last && Math.hypot(x - last.x, y - last.y) < 1) return prev;
+        return { ...prev, points: [...prev.points, { x, y }] };
+      }
+      return { ...prev, ex: x, ey: y };
+    });
   };
+
   const onPointerUp = () => {
+    if (panRef.current) {
+      panRef.current = null;
+      setPanning(false);
+      return;
+    }
+    erasingRef.current = false;
     if (!drawing) return;
-    const dx = Math.abs(drawing.ex - drawing.sx);
-    const dy = Math.abs(drawing.ey - drawing.sy);
-    if (dx >= 6 && dy >= 6) {
-      onAdd(makeRegion(drawing.sx, drawing.sy, drawing.ex, drawing.ey));
+    if (drawing.kind === "brush") {
+      if (drawing.points.length >= 2) {
+        const b = boundsFromPoints(drawing.points);
+        if (Math.max(b.x2 - b.x1, b.y2 - b.y1) >= 4) {
+          onAdd(
+            makeRegion(b.x1, b.y1, b.x2, b.y2, {
+              kind: "brush",
+              points: drawing.points,
+            }),
+          );
+        }
+      }
+    } else {
+      const dx = Math.abs(drawing.ex - drawing.sx);
+      const dy = Math.abs(drawing.ey - drawing.sy);
+      if (dx >= 6 && dy >= 6) {
+        onAdd(
+          makeRegion(drawing.sx, drawing.sy, drawing.ex, drawing.ey, {
+            kind: drawing.kind,
+          }),
+        );
+      }
     }
     setDrawing(null);
   };
 
   const pickFile = () => fileRef.current?.click();
+
+  const loadSample = async () => {
+    setLoadingSample(true);
+    try {
+      const res = await fetch(withToken("/api/sample-image"), { credentials: "include" });
+      if (!res.ok) throw new Error("Sample image unavailable.");
+      const blob = await res.blob();
+      onUpload(new File([blob], "sample.png", { type: blob.type || "image/png" }));
+    } catch {
+      setImgError("Could not load the sample image.");
+    } finally {
+      setLoadingSample(false);
+    }
+  };
+
+  const dropFiles = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = Array.from(e.dataTransfer.files || []).find((f) => f.type.startsWith("image/"));
+    if (file) onUpload(file);
+  };
 
   return (
     <div className="panel flex flex-col overflow-hidden">
@@ -223,22 +457,18 @@ export function DrawCanvas({
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="segmented" style={{ padding: 3 }}>
-            <button
-              type="button"
-              className={mode === "draw" ? "active" : ""}
-              onClick={() => setMode("draw")}
-              title="Draw boxes"
-            >
-              <MousePointerSquareDashed size={14} />
-            </button>
-            <button
-              type="button"
-              className={mode === "erase" ? "active" : ""}
-              onClick={() => setMode("erase")}
-              title="Erase boxes"
-            >
-              <Eraser size={14} />
-            </button>
+            {TOOLS.map(({ value, label, icon: Icon }) => (
+              <button
+                key={value}
+                type="button"
+                className={tool === value ? "active" : ""}
+                onClick={() => setTool(value)}
+                title={label}
+                aria-label={label}
+              >
+                <Icon size={14} />
+              </button>
+            ))}
           </div>
           <IconButton onClick={onUndo} disabled={!canUndo} title="Undo">
             <Undo2 size={14} />
@@ -249,8 +479,38 @@ export function DrawCanvas({
           <IconButton onClick={onClear} disabled={!regions.length} title="Clear all">
             <Trash2 size={14} />
           </IconButton>
+          <div className="segmented" style={{ padding: 3 }}>
+            <button type="button" onClick={() => zoomAt(1 / 1.2)} title="Zoom out" aria-label="Zoom out">
+              <ZoomOut size={14} />
+            </button>
+            <span
+              className="flex min-w-[42px] items-center justify-center px-1 text-[11px] font-bold tabular-nums"
+              style={{ color: "var(--muted)" }}
+            >
+              {Math.round(view.zoom * 100)}%
+            </span>
+            <button type="button" onClick={() => zoomAt(1.2)} title="Zoom in" aria-label="Zoom in">
+              <ZoomIn size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}
+              title="Fit to viewport"
+              aria-label="Fit"
+            >
+              <Maximize size={14} />
+            </button>
+          </div>
           <Button variant="ghost" onClick={pickFile} loading={busy} className="!px-2.5 !py-1.5 text-xs">
             <Upload size={14} /> Upload
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => void loadSample()}
+            loading={loadingSample}
+            className="!px-2.5 !py-1.5 text-xs"
+          >
+            <ImageIcon size={14} /> Sample
           </Button>
           <input
             ref={fileRef}
@@ -268,29 +528,62 @@ export function DrawCanvas({
 
       <div
         ref={wrapRef}
-        className="relative min-h-[300px] flex-1 touch-none"
-        style={{ height: 470, cursor: loaded ? (mode === "erase" ? "not-allowed" : "crosshair") : "default" }}
+        className={cx("relative min-h-[300px] flex-1 touch-none")}
+        style={{
+          height: 470,
+          cursor: loaded
+            ? panning
+              ? "grabbing"
+              : tool === "erase"
+                ? "not-allowed"
+                : "crosshair"
+            : "default",
+          boxShadow: dragOver
+            ? "0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent) inset"
+            : undefined,
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerLeave={onPointerUp}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={dropFiles}
       >
         <canvas ref={canvasRef} className="block h-full w-full" />
+        {dragOver ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div
+              className="rounded-xl px-4 py-2 text-xs font-bold"
+              style={{ background: "var(--surface)", color: "var(--accent)", border: "1px solid var(--border)" }}
+            >
+              Drop image to load
+            </div>
+          </div>
+        ) : null}
         {!loaded ? (
           <div className="absolute inset-0 flex items-center justify-center">
             <EmptyState
-              icon={imgError ? <ImagePlus size={26} /> : <MousePointerSquareDashed size={28} />}
+              icon={imgError ? <ImagePlus size={26} /> : <Square size={28} />}
               title={imgError || (imageSrc ? "Loading image…" : "Upload an image to start")}
               description={
                 imageSrc
                   ? undefined
-                  : "Drop in a photo, then drag boxes over each object you want classified. Keep the image open while you draw."
+                  : "Drag & drop a photo, paste from the clipboard (Ctrl+V), or pick a file — then draw boxes, circles or brush strokes over each object."
               }
               action={
                 !imageSrc ? (
-                  <Button variant="primary" onClick={pickFile}>
-                    <Upload size={15} /> Choose image
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button variant="primary" onClick={pickFile}>
+                      <Upload size={15} /> Choose image
+                    </Button>
+                    <Button variant="ghost" onClick={() => void loadSample()} loading={loadingSample}>
+                      <ImageIcon size={15} /> Load sample
+                    </Button>
+                  </div>
                 ) : undefined
               }
             />
@@ -302,7 +595,7 @@ export function DrawCanvas({
         className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[11px]"
         style={{ borderColor: "var(--border)", color: "var(--muted)" }}
       >
-        <span>Drag to add a region · click a box in erase mode to remove it</span>
+        <span>Drag to draw · middle-drag to pan · scroll to zoom · erase mode removes regions</span>
         <span>
           {natural.w && natural.h ? `${natural.w} × ${natural.h}px` : "—"}
         </span>

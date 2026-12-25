@@ -13,9 +13,16 @@ import {
   Upload,
 } from "lucide-react";
 import { useApp } from "../state/AppContext";
-import { getVideoJob, openRealtimeSocket, subscribeSse, uploadVideo } from "../lib/api";
+import {
+  getVideoJob,
+  openRealtimeSocket,
+  subscribeSse,
+  uploadVideo,
+  withToken,
+} from "../lib/api";
 import type { Annotation, CategoryStrategy, Preprocessing, RealtimeSettings, VideoJob } from "../lib/types";
 import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
+import { DetectionViewer } from "../components/DetectionViewer";
 import { PreprocessingPanel } from "../components/PreprocessingPanel";
 import {
   Badge,
@@ -445,16 +452,26 @@ export function RealtimePage() {
             {videoJob?.frames?.length ? (
               <div className="scroll-thin grid max-h-[280px] grid-cols-3 gap-2 overflow-auto pr-1 sm:grid-cols-4">
                 {videoJob.frames.map((src, i) => (
-                  <a key={src} href={src} target="_blank" rel="noreferrer" className="overflow-hidden rounded-lg border" style={{ borderColor: "var(--border)" }}>
-                    <img src={src} alt={`frame ${i}`} className="h-20 w-full object-cover" loading="lazy" />
+                  <a
+                    key={src}
+                    href={withToken(src)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="overflow-hidden rounded-lg border"
+                    style={{ borderColor: "var(--border)" }}
+                  >
+                    <img src={withToken(src)} alt={`frame ${i}`} className="h-20 w-full object-cover" loading="lazy" />
                   </a>
                 ))}
               </div>
             ) : null}
             {videoJob?.last_image ? (
-              <div className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)" }}>
-                <img src={videoJob.last_image} alt="last frame" className="w-full object-contain" />
-              </div>
+              <DetectionViewer
+                imageUrl={withToken(videoJob.last_image)}
+                annotations={videoJob.last_annotations || []}
+                title="Last sampled frame"
+                compact
+              />
             ) : null}
           </div>
         </Card>
