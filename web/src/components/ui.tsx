@@ -102,6 +102,55 @@ export function CardHeader({
   );
 }
 
+export function PageHeader({
+  icon,
+  title,
+  subtitle,
+  actions,
+  children,
+}: {
+  icon?: ReactNode;
+  title: string;
+  subtitle?: ReactNode;
+  actions?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          {icon ? (
+            <div
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+              style={{
+                background: "color-mix(in srgb, var(--accent) 12%, transparent)",
+                color: "var(--accent)",
+              }}
+            >
+              {icon}
+            </div>
+          ) : null}
+          <div className="min-w-0">
+            <h1
+              className="text-xl font-extrabold leading-tight tracking-tight sm:text-2xl"
+              style={{ color: "var(--text)" }}
+            >
+              {title}
+            </h1>
+            {subtitle ? (
+              <div className="mt-1 text-xs leading-relaxed sm:text-sm" style={{ color: "var(--muted)" }}>
+                {subtitle}
+              </div>
+            ) : null}
+          </div>
+        </div>
+        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 export function Field({
   label,
   hint,
@@ -443,7 +492,7 @@ export function Tabs({
 
 export function TabList({ children }: { children: ReactNode }) {
   return (
-    <div className="flex flex-wrap gap-1.5 border-b pb-2" style={{ borderColor: "var(--border)" }}>
+    <div className="flex flex-wrap items-center gap-1 border-b" style={{ borderColor: "var(--border)" }}>
       {children}
     </div>
   );
@@ -457,12 +506,12 @@ export function Tab({ id, children }: { id: string; children: ReactNode }) {
       type="button"
       onClick={() => ctx?.setValue(id)}
       className={cx(
-        "rounded-lg px-3 py-1.5 text-xs font-bold transition-colors",
-        active ? "text-white" : "hover:opacity-80",
+        "-mb-px inline-flex items-center gap-1.5 rounded-t-lg border-b-2 px-3.5 py-2 text-sm font-semibold transition-colors",
       )}
       style={{
-        background: active ? "var(--accent)" : "transparent",
-        color: active ? "var(--accent-ink)" : "var(--muted)",
+        borderBottomColor: active ? "var(--accent)" : "transparent",
+        background: active ? "color-mix(in srgb, var(--accent) 8%, transparent)" : "transparent",
+        color: active ? "var(--accent)" : "var(--muted)",
       }}
     >
       {children}

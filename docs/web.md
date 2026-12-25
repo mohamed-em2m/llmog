@@ -209,7 +209,8 @@ uv run python scripts/fake_vlm.py --port 9099
 
 ## Recent UI/UX & Theme Notes
 
-- **Themes** (`web/src/index.css`, `web/src/state/AppContext.tsx`, `web/src/components/Layout.tsx`): Cycles `light` → `dark` → `terminal` → `midnight` via `toggleTheme()`, persisted in `localStorage` (`llmog.theme`).
+- **Themes** (`web/src/index.css`, `web/src/state/AppContext.tsx`, `web/src/components/Layout.tsx`): Two appearance modes persisted in `localStorage` (`llmog.theme`) — **Unsloth** light (white/emerald green) and **Claude** dark (warm charcoal/terracotta). Switch via the sidebar Appearance control or the header theme button on mobile; legacy `terminal`/`midnight` values migrate to Claude dark.
+- **App shell** (`web/src/components/Layout.tsx`, `web/src/components/ui.tsx`): Grouped sidebar navigation (Workspace / Live / Setup), page-level `PageHeader` action rows, and full-width underline tabs keep primary actions in a consistent place across pages. Mobile keeps the bottom tab bar and adds header access to the theme toggle.
 - **DetectionViewer** (`web/src/components/DetectionViewer.tsx`):
   - `Escape` exits maximized view; `Escape` in `Layout.tsx` closes the mobile drawer.
   - Hovering/clicking an annotation in the list highlights its box on the canvas and dims others.

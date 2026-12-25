@@ -22,7 +22,7 @@ import {
   type Point,
   type Region,
 } from "../lib/useRegionHistory";
-import { cx } from "../lib/format";
+import { cssColor, cx } from "../lib/format";
 import { Button, EmptyState, IconButton } from "./ui";
 
 type Tool = "box" | "ellipse" | "brush" | "erase";
@@ -90,6 +90,13 @@ export function DrawCanvas({
   const [dragOver, setDragOver] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
+  const [themeTick, setThemeTick] = useState(0);
+
+  useEffect(() => {
+    const observer = new MutationObserver(() => setThemeTick((n) => n + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!imageSrc) {
@@ -152,7 +159,11 @@ export function DrawCanvas({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
-    ctx.fillStyle = "#0d0b09";
+    const accent = cssColor("--accent", "#16a34a");
+    const accentInk = cssColor("--accent-ink", "#ffffff");
+    const accent2 = cssColor("--accent-2", "#15803d");
+    const canvasBg = cssColor("--canvas-bg", "#f1f5f3");
+    ctx.fillStyle = canvasBg;
     ctx.fillRect(0, 0, cw, ch);
 
     const w = natural.w || 1;
@@ -168,9 +179,9 @@ export function DrawCanvas({
 
     const drawLabel = (lx: number, ly: number, text: string) => {
       const tw = ctx.measureText(text).width + 10;
-      ctx.fillStyle = "#e8622a";
+      ctx.fillStyle = accent;
       ctx.fillRect(lx, ly, tw, 18);
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = accentInk;
       ctx.fillText(text, lx + 5, ly + 3);
     };
 
@@ -179,13 +190,15 @@ export function DrawCanvas({
       const y = oy + region.y1 * scale;
       const rw = (region.x2 - region.x1) * scale;
       const rh = (region.y2 - region.y1) * scale;
-      ctx.strokeStyle = "#e8622a";
-      ctx.fillStyle = "rgba(232, 98, 42, 0.16)";
+      ctx.strokeStyle = accent;
+      ctx.fillStyle = accent;
       ctx.lineWidth = 2;
       if (region.kind === "ellipse") {
+        ctx.globalAlpha = 0.16;
         ctx.beginPath();
         ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(rw / 2, 0.5), Math.max(rh / 2, 0.5), 0, 0, Math.PI * 2);
         ctx.fill();
+        ctx.globalAlpha = 1;
         ctx.stroke();
       } else if (region.kind === "brush" && region.points?.length) {
         ctx.beginPath();
@@ -198,7 +211,9 @@ export function DrawCanvas({
         ctx.lineWidth = Math.max(2, 3 * Math.sqrt(view.zoom));
         ctx.stroke();
       } else {
+        ctx.globalAlpha = 0.16;
         ctx.fillRect(x, y, rw, rh);
+        ctx.globalAlpha = 1;
         ctx.strokeRect(x, y, rw, rh);
       }
       drawLabel(x, y, String(index + 1));
@@ -206,8 +221,8 @@ export function DrawCanvas({
 
     if (drawing) {
       ctx.lineWidth = 2;
-      ctx.strokeStyle = "#f5c842";
-      ctx.fillStyle = "rgba(245, 200, 66, 0.12)";
+      ctx.strokeStyle = accent2;
+      ctx.fillStyle = accent2;
       if (drawing.kind === "brush") {
         ctx.beginPath();
         drawing.points.forEach((p, i) => {
@@ -224,18 +239,23 @@ export function DrawCanvas({
         const rh = Math.abs(drawing.ey - drawing.sy) * scale;
         ctx.setLineDash([6, 4]);
         if (drawing.kind === "ellipse") {
+          ctx.globalAlpha = 0.12;
           ctx.beginPath();
           ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(rw / 2, 0.5), Math.max(rh / 2, 0.5), 0, 0, Math.PI * 2);
           ctx.fill();
+          ctx.globalAlpha = 1;
           ctx.stroke();
         } else {
+          ctx.globalAlpha = 0.12;
+          ctx.fillRect(x, y, rw, rh);
+          ctx.globalAlpha = 1;
           ctx.strokeRect(x, y, rw, rh);
         }
         ctx.setLineDash([]);
       }
     }
     ctx.restore();
-  }, [drawing, natural, regions, transform, view.zoom]);
+  }, [drawing, natural, regions, themeTick, transform, view.zoom]);
 
   useEffect(() => {
     draw();

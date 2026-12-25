@@ -14,6 +14,7 @@ import {
   CardHeader,
   EmptyState,
   Field,
+  PageHeader,
   RangeField,
   Segmented,
   Select,
@@ -167,7 +168,34 @@ export function RealtimeDrawPage() {
   }
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,420px)]">
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        icon={<ScanEye size={19} />}
+        title="Real-Time Draw"
+        subtitle={`Live capture + region classification · ${history.regions.length} region(s) drawn${
+          frozen ? (frozen.live ? " · frozen frame" : " · uploaded image") : " · no frame captured"
+        }`}
+        actions={
+          <>
+            <Button
+              variant={camOn ? "ghost" : "primary"}
+              onClick={camOn ? stopCamera : startCamera}
+            >
+              {camOn ? <CameraOff size={15} /> : <Camera size={15} />}
+              {camOn ? "Stop camera" : "Start camera"}
+            </Button>
+            <Button
+              onClick={() => void recognize(history.regions)}
+              loading={busy}
+              disabled={!history.regions.length || !frozen}
+            >
+              <Play size={15} /> Recognize
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,420px)]">
       <div className="flex flex-col gap-4">
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2" style={{ borderColor: "var(--border)" }}>
@@ -179,10 +207,6 @@ export function RealtimeDrawPage() {
               <Badge tone={camOn ? "ok" : "neutral"}>{camOn ? "camera on" : "camera off"}</Badge>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <Button variant={camOn ? "ghost" : "primary"} onClick={camOn ? stopCamera : startCamera} className="!px-2.5 !py-1.5 text-xs">
-                {camOn ? <CameraOff size={14} /> : <Camera size={14} />}
-                {camOn ? "Stop" : "Start camera"}
-              </Button>
               <Button variant="ghost" onClick={capture} className="!px-2.5 !py-1.5 text-xs" disabled={!camOn}>
                 <RefreshCw size={13} /> Freeze frame
               </Button>
@@ -208,7 +232,7 @@ export function RealtimeDrawPage() {
             {!camOn ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
                 <Camera size={32} style={{ color: "var(--muted)" }} />
-                <div className="text-sm font-semibold" style={{ color: "#e5d7c6" }}>
+                <div className="text-sm font-semibold" style={{ color: "#f5f5f4" }}>
                   Camera is off
                 </div>
                 <div className="max-w-sm text-xs" style={{ color: "var(--muted)" }}>
@@ -249,15 +273,6 @@ export function RealtimeDrawPage() {
             icon={<Sparkles size={17} />}
             title="Capture & recognize"
             subtitle={`${history.regions.length} region(s) drawn`}
-            actions={
-              <Button
-                onClick={() => void recognize(history.regions)}
-                loading={busy}
-                disabled={!history.regions.length || !frozen}
-              >
-                <Play size={14} /> Recognize
-              </Button>
-            }
           />
           <div className="mt-3">
             <CategoryPanel value={category} onChange={(patch) => setCategory({ ...category, ...patch })} meta={meta} noun="Class" />
@@ -333,6 +348,7 @@ export function RealtimeDrawPage() {
             />
           </Card>
         )}
+      </div>
       </div>
     </div>
   );

@@ -12,7 +12,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import type { Annotation } from "../lib/types";
-import { cx } from "../lib/format";
+import { cssColor, cx } from "../lib/format";
 import { Badge, EmptyState, IconButton } from "./ui";
 
 interface Props {
@@ -67,8 +67,15 @@ export function DetectionViewer({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  const [themeTick, setThemeTick] = useState(0);
   const dragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const activeIdx = selectedIdx ?? hoveredIdx;
+
+  useEffect(() => {
+    const observer = new MutationObserver(() => setThemeTick((n) => n + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
 
   const dims = useMemo(() => {
     const w = natural.w || width || 1;
@@ -129,7 +136,9 @@ export function DetectionViewer({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
-    ctx.fillStyle = "#0d0b09";
+    const canvasBg = cssColor("--canvas-bg", "#f1f5f3");
+    const canvasEmpty = cssColor("--canvas-empty", "#e6ece8");
+    ctx.fillStyle = canvasBg;
     ctx.fillRect(0, 0, cw, ch);
 
     const base = Math.min(cw / dims.w, ch / dims.h);
@@ -143,7 +152,7 @@ export function DetectionViewer({
     if (showImage && img) {
       ctx.drawImage(img, ox, oy, drawW, drawH);
     } else {
-      ctx.fillStyle = "#171310";
+      ctx.fillStyle = canvasEmpty;
       ctx.fillRect(ox, oy, drawW, drawH);
     }
 
@@ -180,7 +189,7 @@ export function DetectionViewer({
       ctx.fillText(label, x + pad, ly + 3);
       ctx.restore();
     });
-  }, [activeIdx, annotations, dims, pan, showAnnotations, showImage, threshold, zoom]);
+  }, [activeIdx, annotations, dims, pan, showAnnotations, showImage, themeTick, threshold, zoom]);
 
   useEffect(() => {
     draw();

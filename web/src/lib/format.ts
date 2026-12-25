@@ -4,6 +4,12 @@ export function cx(...values: ClassValue[]): string {
   return clsx(values);
 }
 
+export function cssColor(varName: string, fallback: string): string {
+  if (typeof document === "undefined") return fallback;
+  const value = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+  return value || fallback;
+}
+
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return "—";
   const s = Math.max(0, Math.floor(seconds));

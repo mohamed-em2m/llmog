@@ -8,6 +8,7 @@ import {
   Play,
   RefreshCw,
   Server as ServerIcon,
+  SlidersHorizontal,
   Square,
   Trash2,
   Zap,
@@ -31,6 +32,7 @@ import {
   CardHeader,
   Collapsible,
   Field,
+  PageHeader,
   Segmented,
   Select,
   Spinner,
@@ -199,20 +201,36 @@ export function EndpointPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      <Card className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-bold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
-            Active endpoint
-          </span>
-          <Badge tone="accent">{mode === "external" ? "External API" : "Local server"}</Badge>
-          <span className="font-mono text-[11px]" style={{ color: "var(--text-soft)" }}>
-            {mode === "external"
-              ? `${external?.model || "no model"} @ ${external?.url || "no URL"}`
-              : `${local?.backend || "llama.cpp"} · port ${local?.port ?? 8080}`}
-          </span>
-        </div>
-        {mode === "local" ? <Badge tone={serverTone}>{serverLabel}</Badge> : null}
-      </Card>
+      <PageHeader
+        icon={<SlidersHorizontal size={19} />}
+        title="Model & Endpoint"
+        subtitle={
+          mode === "external"
+            ? `External API · ${external?.model || "no model"} @ ${external?.url || "no URL"}`
+            : `Local server · ${local?.backend || "llama.cpp"} · port ${local?.port ?? 8080}`
+        }
+        actions={
+          <>
+            {mode === "external" ? (
+              <Button variant="ghost" onClick={runTest} loading={testing}>
+                <Zap size={15} /> Test connection
+              </Button>
+            ) : (
+              <>
+                <Button onClick={start} loading={starting} disabled={!!status?.healthy}>
+                  <Play size={15} /> Start server
+                </Button>
+                <Button variant="ghost" onClick={stop} disabled={!status?.running}>
+                  <Square size={14} /> Stop
+                </Button>
+              </>
+            )}
+            <Button onClick={persist} loading={saving}>
+              Save settings
+            </Button>
+          </>
+        }
+      />
       <div className="grid gap-5 xl:grid-cols-[1.15fr_1fr]">
         {/* Endpoint mode + external/local */}
         <div className="flex flex-col gap-5">
@@ -263,17 +281,12 @@ export function EndpointPage() {
                     }
                   />
                 </Field>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="ghost" onClick={runTest} loading={testing}>
-                    <Zap size={15} /> Test connection
-                  </Button>
-                  {testResult ? (
-                    <Badge tone={testResult.ok ? "ok" : "danger"}>
-                      {testResult.ok ? <CheckCircle2 size={12} /> : null}
-                      {testResult.message}
-                    </Badge>
-                  ) : null}
-                </div>
+                {testResult ? (
+                  <Badge tone={testResult.ok ? "ok" : "danger"}>
+                    {testResult.ok ? <CheckCircle2 size={12} /> : null}
+                    {testResult.message}
+                  </Badge>
+                ) : null}
                 {testResult?.ok && testResult.models?.length ? (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
                     <span>Models:</span>
@@ -297,42 +310,12 @@ export function EndpointPage() {
               </div>
             ) : (
               <div className="mt-4 flex flex-col gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={serverTone as "ok" | "warn" | "neutral"}>
-                    <ServerIcon size={12} /> {serverLabel}
-                  </Badge>
-                  {status?.pid ? <span className="chip">pid {status.pid}</span> : null}
-                  {status?.port ? <span className="chip">:{status.port}</span> : null}
-                  {status?.uptime_s ? <span className="chip">up {formatDuration(status.uptime_s)}</span> : null}
-                  {status?.health_latency_ms ? (
-                    <span className="chip">{status.health_latency_ms.toFixed(0)}ms</span>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button onClick={start} loading={starting} disabled={!!status?.healthy}>
-                    <Play size={15} /> Start server
-                  </Button>
-                  <Button variant="ghost" onClick={stop} disabled={!status?.running}>
-                    <Square size={14} /> Stop
-                  </Button>
-                  <Button variant="ghost" onClick={refreshStatus}>
-                    <RefreshCw size={14} /> Refresh
-                  </Button>
-                  <Button variant="ghost" onClick={loadLogs}>
-                    <FileText size={14} /> Logs
-                  </Button>
+                <div className="text-xs" style={{ color: "var(--muted)" }}>
+                  Use <strong>Start server</strong> or <strong>Stop</strong> in the page header. Launch options and
+                  runtime tuning below apply on the next start.
                 </div>
               </div>
             )}
-
-            <div className="mt-5 flex items-center justify-between gap-3 border-t pt-4" style={{ borderColor: "var(--border)" }}>
-              <div className="text-[11px]" style={{ color: "var(--muted)" }}>
-                Endpoint choice applies to every tab (batch, draw, real-time).
-              </div>
-              <Button onClick={persist} loading={saving}>
-                Save settings
-              </Button>
-            </div>
           </Card>
 
           {mode === "local" && local ? (
@@ -511,12 +494,25 @@ export function EndpointPage() {
               title="Server status"
               subtitle={status?.url ? status.url : "No active server process"}
               actions={
-                <Badge tone={serverTone as "ok" | "warn" | "neutral"}>
-                  {serverLabel}
-                </Badge>
+                <div className="flex items-center gap-1.5">
+                  <Badge tone={serverTone as "ok" | "warn" | "neutral"}>
+                    {serverLabel}
+                  </Badge>
+                  <Button variant="ghost" onClick={refreshStatus} className="!px-2 !py-1 text-xs">
+                    <RefreshCw size={13} /> Refresh
+                  </Button>
+                </div>
               }
             />
-            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+            <div className="mt-4 flex flex-wrap items-center gap-1.5">
+              {status?.pid ? <span className="chip">pid {status.pid}</span> : null}
+              {status?.port ? <span className="chip">:{status.port}</span> : null}
+              {status?.uptime_s ? <span className="chip">up {formatDuration(status.uptime_s)}</span> : null}
+              {status?.health_latency_ms ? (
+                <span className="chip">{status.health_latency_ms.toFixed(0)}ms</span>
+              ) : null}
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
               <div>
                 <div className="label">Model</div>
                 <div className="truncate font-semibold" style={{ color: "var(--text)" }}>

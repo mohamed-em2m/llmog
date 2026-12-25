@@ -24,8 +24,14 @@ interface Toast {
   kind: ToastKind;
 }
 
-export type ThemeId = "light" | "dark" | "terminal" | "midnight";
-const THEME_ORDER: ThemeId[] = ["light", "dark", "terminal", "midnight"];
+export type ThemeId = "light" | "dark";
+const THEME_ORDER: ThemeId[] = ["light", "dark"];
+
+function normalizeTheme(raw: string | null): ThemeId {
+  if (!raw) return "light";
+  if (raw === "dark" || raw === "terminal" || raw === "midnight") return "dark";
+  return "light";
+}
 
 interface AppContextValue {
   settings: Settings | null;
@@ -72,8 +78,7 @@ export function AppProvider({
   const toastId = useRef(1);
   const [theme, setTheme] = useState<ThemeId>(() => {
     try {
-      const saved = localStorage.getItem("llmog.theme") as ThemeId | null;
-      return saved && THEME_ORDER.includes(saved) ? saved : "light";
+      return normalizeTheme(localStorage.getItem("llmog.theme"));
     } catch {
       return "light";
     }
@@ -83,6 +88,7 @@ export function AppProvider({
     const root = document.documentElement;
     root.classList.remove("light", "dark", "terminal", "midnight");
     root.classList.add(theme);
+    root.dataset.theme = theme;
     try {
       localStorage.setItem("llmog.theme", theme);
     } catch {

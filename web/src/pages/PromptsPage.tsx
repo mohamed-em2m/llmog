@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { BrainCircuit, Check, Copy, RotateCcw, Save, Sparkles } from "lucide-react";
 import { useApp } from "../state/AppContext";
 import type { PromptsSettings } from "../lib/types";
-import { Badge, Button, Card, CardHeader, Spinner, Tabs, Tab, TabList, TabPanel, Textarea, Toggle } from "../components/ui";
+import { Badge, Button, Card, CardHeader, PageHeader, Spinner, Tabs, Tab, TabList, TabPanel, Textarea, Toggle } from "../components/ui";
 import { copyText } from "../lib/format";
 
 export function PromptsPage() {
@@ -48,26 +48,36 @@ export function PromptsPage() {
   };
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-      <Card className="p-5">
-        <CardHeader
-          icon={<BrainCircuit size={18} />}
-          title="Prompt templates"
-          subtitle="Override the detector and judge Jinja prompts used by the loop."
-          actions={
-            <Button onClick={save} loading={saving}>
-              <Save size={15} /> Save
-            </Button>
-          }
-        />
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        icon={<BrainCircuit size={19} />}
+        title="Prompt Templates"
+        subtitle="Override the detector and judge Jinja prompts used by the loop."
+        actions={
+          <Button onClick={save} loading={saving}>
+            <Save size={15} /> Save prompts
+          </Button>
+        }
+      />
 
-        <div className="mt-4">
-          <Tabs value={tab} onChange={setTab}>
-            <TabList>
-              <Tab id="detector">Detector prompt</Tab>
-              <Tab id="judge">Judge prompt</Tab>
-            </TabList>
-            <div className="mt-3">
+      <Tabs value={tab} onChange={setTab}>
+        <TabList>
+          <Tab id="detector">Detector prompt</Tab>
+          <Tab id="judge">Judge prompt</Tab>
+        </TabList>
+
+        <div className="mt-4 grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <Card className="p-5">
+            <CardHeader
+              icon={<BrainCircuit size={18} />}
+              title={tab === "detector" ? "Detector prompt" : "Judge prompt"}
+              subtitle={
+                tab === "detector"
+                  ? "Used by every detection round to locate objects or anomalies."
+                  : "Critiques detections and returns score, feedback, and refinement actions."
+              }
+            />
+            <div className="mt-4">
               <TabPanel id="detector">
                 <PromptEditor
                   value={prompts.detector_template}
@@ -91,9 +101,7 @@ export function PromptsPage() {
                 />
               </TabPanel>
             </div>
-          </Tabs>
-        </div>
-      </Card>
+          </Card>
 
       <div className="flex flex-col gap-4">
         <Card className="p-5">
@@ -138,7 +146,9 @@ Judge:
             Free mode allows empty categories. Strict/hybrid modes require at least one target class.
           </div>
         </Card>
-      </div>
+        </div>
+        </div>
+      </Tabs>
     </div>
   );
 }

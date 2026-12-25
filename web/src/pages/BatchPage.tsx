@@ -47,6 +47,7 @@ import {
   CardHeader,
   EmptyState,
   Modal,
+  PageHeader,
   ProgressBar,
   Segmented,
   Spinner,
@@ -285,32 +286,31 @@ export function BatchPage() {
 
   const maxImages = meta.limits.max_batch_images;
 
+  const downloadZip = () => {
+    if (!run) return;
+    const url = withToken(`/api/batch/runs/${run.id}/download`);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `batch_${run.id}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
   return (
     <div className="flex flex-col gap-5">
-      {/* Run control bar */}
-      <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div
-              className="flex h-10 w-10 items-center justify-center rounded-xl"
-              style={{ background: "color-mix(in srgb, var(--accent) 15%, transparent)" }}
-            >
-              <Layers size={19} style={{ color: "var(--accent)" }} />
-            </div>
-            <div>
-              <div className="text-sm font-bold" style={{ color: "var(--text)" }}>
-                {run ? run.message : "Ready to run a batch"}
-              </div>
-              <div className="text-xs" style={{ color: "var(--muted)" }}>
-                {run
-                  ? `${run.done}/${run.total} done${run.failed ? ` · ${run.failed} failed` : ""}${
-                      run.running ? ` · ${run.running} running` : ""
-                    }`
-                  : `${selected.size} image(s) selected · ${category.strategy} mode`}
-              </div>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+      <PageHeader
+        icon={<Layers size={19} />}
+        title="Batch Processing"
+        subtitle={
+          run
+            ? `${run.message} · ${run.done}/${run.total} done${
+                run.failed ? ` · ${run.failed} failed` : ""
+              }${run.running ? ` · ${run.running} running` : ""}`
+            : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`
+        }
+        actions={
+          <>
             {run ? (
               <Badge
                 tone={
@@ -327,18 +327,7 @@ export function BatchPage() {
               </Badge>
             ) : null}
             {run?.zip_available ? (
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  const url = withToken(`/api/batch/runs/${run.id}/download`);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `batch_${run.id}.zip`;
-                  document.body.appendChild(a);
-                  a.click();
-                  a.remove();
-                }}
-              >
+              <Button variant="ghost" onClick={downloadZip}>
                 <FileDown size={15} /> Download ZIP
               </Button>
             ) : null}
@@ -351,28 +340,33 @@ export function BatchPage() {
                 <Play size={15} /> Start batch
               </Button>
             )}
-          </div>
-        </div>
-        {run ? (
-          <div className="mt-3">
-            <div className="mb-1.5 flex items-center justify-between text-xs font-semibold" style={{ color: "var(--muted)" }}>
-              <span>
-                {run.done} / {run.total} images
-              </span>
-              <span className="tabular-nums">{progressPct}%</span>
+          </>
+        }
+      />
+
+      {run ? (
+        <Card className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold" style={{ color: "var(--muted)" }}>
+              {run.done} / {run.total} images
             </div>
-            <ProgressBar percent={progressPct} />
-            {run.logs ? (
-              <details className="mt-2">
-                <summary className="cursor-pointer text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
-                  Run logs
-                </summary>
-                <pre className="code-block scroll-thin mt-2 max-h-40 whitespace-pre-wrap">{run.logs}</pre>
-              </details>
-            ) : null}
+            <span className="text-xs font-bold tabular-nums" style={{ color: "var(--text)" }}>
+              {progressPct}%
+            </span>
           </div>
-        ) : null}
-      </Card>
+          <div className="mt-2">
+            <ProgressBar percent={progressPct} />
+          </div>
+          {run.logs ? (
+            <details className="mt-3">
+              <summary className="cursor-pointer text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
+                Run logs
+              </summary>
+              <pre className="code-block scroll-thin mt-2 max-h-40 whitespace-pre-wrap">{run.logs}</pre>
+            </details>
+          ) : null}
+        </Card>
+      ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[minmax(360px,420px)_1fr]">
         {/* Left: configuration */}
@@ -732,18 +726,7 @@ export function BatchPage() {
                 </details>
               ) : null}
 
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  const url = withToken(`/api/batch/runs/${run?.id}/download`);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `batch_${run?.id}.zip`;
-                  document.body.appendChild(a);
-                  a.click();
-                  a.remove();
-                }}
-              >
+              <Button variant="ghost" onClick={downloadZip}>
                 <Download size={15} /> Download all results
               </Button>
             </div>

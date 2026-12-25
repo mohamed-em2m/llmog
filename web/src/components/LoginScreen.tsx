@@ -34,7 +34,7 @@ export function LoginScreen({ onSuccess }: { onSuccess: () => void }) {
             className="flex h-12 w-12 items-center justify-center rounded-2xl"
             style={{ background: "var(--accent)" }}
           >
-            <ScanEye size={24} color="#fff8ec" />
+            <ScanEye size={24} style={{ color: "var(--accent-ink)" }} />
           </div>
           <div>
             <div className="text-lg font-extrabold tracking-tight" style={{ color: "var(--text)" }}>

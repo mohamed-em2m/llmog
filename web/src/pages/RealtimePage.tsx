@@ -31,6 +31,7 @@ import {
   CardHeader,
   Collapsible,
   Field,
+  PageHeader,
   ProgressBar,
   RangeField,
   Select,
@@ -333,7 +334,32 @@ export function RealtimePage() {
   }
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,420px)]">
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        icon={<MonitorPlay size={19} />}
+        title="Real-Time Detection"
+        subtitle={
+          camOn
+            ? `${connected ? "Streaming" : "Connecting"} · ${annotations.length} box(es) · ${rt.tracker}`
+            : "Webcam stream with live tracking plus video file analysis"
+        }
+        actions={
+          <>
+            <Button
+              variant={camOn ? "danger" : "primary"}
+              onClick={toggleCamera}
+            >
+              {camOn ? <CameraOff size={15} /> : <Camera size={15} />}
+              {camOn ? "Stop camera" : "Start camera"}
+            </Button>
+            <Button variant="ghost" onClick={() => void applyConfig()}>
+              <RefreshCw size={14} /> Save & apply
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,420px)]">
       <div className="flex flex-col gap-4">
         <Card className="overflow-hidden">
           <div
@@ -350,14 +376,8 @@ export function RealtimePage() {
               </Badge>
               {busyFrame ? <Loader2 size={13} className="animate-spin" style={{ color: "var(--accent)" }} /> : null}
             </div>
-            <div className="flex items-center gap-1.5">
-              <Button variant={camOn ? "danger" : "primary"} onClick={toggleCamera} className="!px-3 !py-1.5 text-xs">
-                {camOn ? <CameraOff size={14} /> : <Camera size={14} />}
-                {camOn ? "Stop camera" : "Start camera"}
-              </Button>
-              <Button variant="ghost" onClick={sendConfig} className="!px-2.5 !py-1.5 text-xs" disabled={!connected}>
-                <RefreshCw size={13} /> Apply
-              </Button>
+            <div className="text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
+              Camera controls are in the page header
             </div>
           </div>
           <div className="relative aspect-video w-full bg-black">
@@ -371,7 +391,7 @@ export function RealtimePage() {
             {!camOn ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
                 <Camera size={34} style={{ color: "var(--muted)" }} />
-                <div className="text-sm font-semibold" style={{ color: "#e5d7c6" }}>
+                <div className="text-sm font-semibold" style={{ color: "#f5f5f4" }}>
                   Camera is off
                 </div>
                 <div className="max-w-sm text-xs" style={{ color: "var(--muted)" }}>
@@ -386,7 +406,7 @@ export function RealtimePage() {
                   <span
                     key={`${ann.label}-${i}`}
                     className="rounded px-1.5 py-0.5 text-[10px] font-bold"
-                    style={{ background: "rgba(10,8,6,0.75)", color: ann.color || "#f5c842" }}
+                    style={{ background: "rgba(10,8,6,0.75)", color: ann.color || "#f5f5f4" }}
                   >
                     {ann.label}
                     {ann.score !== undefined ? ` ${(ann.score * 100).toFixed(0)}%` : ""}
@@ -483,11 +503,6 @@ export function RealtimePage() {
             icon={<ScanEye size={17} />}
             title="Realtime configuration"
             subtitle="Applied live to the stream socket."
-            actions={
-              <Button onClick={applyConfig} className="!px-3 !py-1.5 text-xs">
-                Apply
-              </Button>
-            }
           />
           <div className="mt-3">
             <CategoryPanel
@@ -577,6 +592,7 @@ export function RealtimePage() {
             </div>
           </Card>
         ) : null}
+      </div>
       </div>
     </div>
   );

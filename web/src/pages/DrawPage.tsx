@@ -24,6 +24,7 @@ import {
   CardHeader,
   EmptyState,
   Field,
+  PageHeader,
   RangeField,
   Segmented,
   Select,
@@ -140,7 +141,23 @@ export function DrawPage() {
   }
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[1.4fr_minmax(340px,440px)]">
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        icon={<PenTool size={19} />}
+        title="Draw & Recognize"
+        subtitle={`${history.regions.length} region(s) drawn · ${image?.name || "no image loaded"}`}
+        actions={
+          <Button
+            onClick={() => void recognize(history.regions)}
+            loading={busy}
+            disabled={!history.regions.length || !image}
+          >
+            <Play size={15} /> Recognize
+          </Button>
+        }
+      />
+
+      <div className="grid gap-5 xl:grid-cols-[1.4fr_minmax(340px,440px)]">
       <div className="flex flex-col gap-4">
         <DrawCanvas
           imageSrc={image?.src || null}
@@ -171,17 +188,8 @@ export function DrawPage() {
         <Card className="p-4">
           <CardHeader
             icon={<PenTool size={17} />}
-            title="Draw & classify"
-            subtitle={`${history.regions.length} region(s) drawn · ${image?.name || "no image"}`}
-            actions={
-              <Button
-                onClick={() => void recognize(history.regions)}
-                loading={busy}
-                disabled={!history.regions.length || !image}
-              >
-                <Play size={14} /> Recognize
-              </Button>
-            }
+            title="Classification setup"
+            subtitle="Categories, workflow, and crop options."
           />
           <div className="mt-3">
             <CategoryPanel
@@ -349,6 +357,7 @@ export function DrawPage() {
             />
           )}
         </Card>
+      </div>
       </div>
     </div>
   );
