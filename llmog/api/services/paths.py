@@ -67,6 +67,43 @@ def new_video_job_dir() -> Path:
     return folder
 
 
+def resolve_allowed_path(raw: str, *, expect: str = "any") -> Path:
+    """Resolve a server-local path against the configured dataset roots.
+
+    Shared by dataset import and reclassification so both features enforce the
+    same ``LLMOG_ALLOW_LOCAL_IMPORT`` / ``LLMOG_IMPORT_ROOTS`` boundary.
+    ``expect`` may be ``"dir"``, ``"file"`` or ``"any"``.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        raise ValueError("Path is required.")
+    if not config.ALLOW_LOCAL_IMPORT:
+        raise ValueError(
+            "Local dataset paths are disabled. Set LLMOG_ALLOW_LOCAL_IMPORT=1 to enable them."
+        )
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = config.PROJECT_ROOT / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError:
+        raise ValueError(f"Path not found: {raw}")
+    except OSError as exc:
+        raise ValueError(f"Could not access path '{raw}': {exc}")
+    roots = [Path(root).expanduser().resolve() for root in config.IMPORT_ROOTS]
+    if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
+        allowed = ", ".join(str(root) for root in roots) or "(none)"
+        raise ValueError(
+            f"Path '{raw}' is outside the allowed dataset roots ({allowed}). "
+            "Set LLMOG_IMPORT_ROOTS to allow additional folders."
+        )
+    if expect == "dir" and not resolved.is_dir():
+        raise ValueError(f"Expected a folder: {raw}")
+    if expect == "file" and not resolved.is_file():
+        raise ValueError(f"Expected a file: {raw}")
+    return resolved
+
+
 def safe_join(base: Path, *parts: str) -> Optional[Path]:
     candidate = base.joinpath(*parts).resolve()
     try:

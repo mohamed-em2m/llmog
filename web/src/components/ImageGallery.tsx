@@ -124,6 +124,7 @@ export function ImageGallery({
   items,
   selected,
   onToggle,
+  onSelectAll,
   onClearSelection,
   onUpload,
   onDelete,
@@ -140,6 +141,7 @@ export function ImageGallery({
   items: UploadItem[];
   selected: Set<string>;
   onToggle: (id: string) => void;
+  onSelectAll?: () => void;
   onClearSelection?: () => void;
   onUpload: (files: File[]) => void;
   onDelete: (id: string) => void;
@@ -363,6 +365,16 @@ export function ImageGallery({
           <Badge tone={selected.size ? "accent" : "neutral"}>
             {selected.size}/{items.length} selected
           </Badge>
+          {onSelectAll && items.length > 0 && selected.size < items.length ? (
+            <button
+              type="button"
+              onClick={onSelectAll}
+              className="text-[11px] font-semibold underline underline-offset-2"
+              style={{ color: "var(--accent)" }}
+            >
+              Select all
+            </button>
+          ) : null}
           {selected.size > 0 && onClearSelection ? (
             <button
               type="button"

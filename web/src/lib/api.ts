@@ -5,10 +5,13 @@ import type {
   DatasetProvider,
   ImageDetail,
   Meta,
+  ReclassRunPayload,
   ServerStatus,
   Settings,
   UploadItem,
   VideoJob,
+  YoloDataset,
+  YoloDatasetImportPayload,
 } from "./types";
 
 const TOKEN_KEY = "llmog.web.token";
@@ -188,11 +191,40 @@ export async function importDatasetArchive(file: File): Promise<DatasetImportRes
   });
 }
 
+// ── YOLO datasets (reclassification) ──────────────────────────────────────
+export const importYoloDataset = (body: YoloDatasetImportPayload) =>
+  apiPost<{ dataset: YoloDataset }>("/api/datasets/yolo/import", body);
+
+export async function uploadYoloDataset(
+  file: File,
+  imageExtensions = ".jpg,.jpeg,.png",
+): Promise<YoloDataset> {
+  const form = new FormData();
+  form.append("file", file, file.name || "dataset.zip");
+  form.append("image_extensions", imageExtensions);
+  const res = await api<{ dataset: YoloDataset }>("/api/datasets/yolo/upload", {
+    method: "POST",
+    body: form,
+  });
+  return res.dataset;
+}
+
+export const listYoloDatasets = () =>
+  apiGet<{ datasets: YoloDataset[] }>("/api/datasets/yolo");
+export const validateYoloDataset = (id: string) =>
+  apiPost<{ dataset: YoloDataset }>(
+    `/api/datasets/yolo/${encodeURIComponent(id)}/validate`,
+  );
+export const deleteYoloDataset = (id: string) =>
+  apiDelete<{ ok: boolean }>(`/api/datasets/yolo/${encodeURIComponent(id)}`);
+
 // ── Batch ─────────────────────────────────────────────────────────────────
 export const listRuns = () => apiGet<{ runs: BatchRun[] }>("/api/batch/runs");
 export const getRun = (id: string) => apiGet<BatchRun>(`/api/batch/runs/${id}`);
 export const startBatch = (body: unknown) =>
   apiPost<{ run: BatchRun }>("/api/batch/runs", body);
+export const startReclass = (body: ReclassRunPayload) =>
+  apiPost<{ run: BatchRun }>("/api/batch/runs/reclass", body);
 export const cancelBatch = (id: string) =>
   apiPost<{ ok: boolean; message: string }>(`/api/batch/runs/${id}/cancel`);
 export const getImageDetail = (runId: string, stem: string, round = "best") =>

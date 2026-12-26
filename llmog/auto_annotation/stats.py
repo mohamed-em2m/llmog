@@ -54,6 +54,34 @@ class RunStats:
             f"[{done}/{total}] finished {img_file} ({rate:.2f} img/s, ETA {eta_str})"
         )
 
+    def snapshot(self):
+        """Return a JSON-friendly copy of all counters for API progress."""
+        with self._lock:
+            return {
+                "images_total": self.images_total,
+                "images_done": self.images_done,
+                "images_skipped_no_label": self.images_skipped_no_label,
+                "images_skipped_resume": self.images_skipped_resume,
+                "images_failed_read": self.images_failed_read,
+                "images_failed_server": self.images_failed_server,
+                "images_failed_unclassified": self.images_failed_unclassified,
+                "boxes_seen": self.boxes_seen,
+                "boxes_malformed_line": self.boxes_malformed_line,
+                "boxes_empty_crop": self.boxes_empty_crop,
+                "boxes_dry_run": self.boxes_dry_run,
+                "boxes_model_call_failed": self.boxes_model_call_failed,
+                "boxes_bad_response": self.boxes_bad_response,
+                "boxes_classified": self.boxes_classified,
+                "boxes_low_confidence": self.boxes_low_confidence,
+                "boxes_dropped_none": self.boxes_dropped_none,
+                "boxes_skipped_small": self.boxes_skipped_small,
+                "boxes_kept_small": self.boxes_kept_small,
+                "boxes_dropped_small": self.boxes_dropped_small,
+                "images_skipped_all_small": self.images_skipped_all_small,
+                "classes_discovered": list(self.classes_discovered),
+                "elapsed_s": round(time.monotonic() - self.start_time, 2),
+            }
+
     def summary_lines(self):
         with self._lock:
             elapsed = time.monotonic() - self.start_time

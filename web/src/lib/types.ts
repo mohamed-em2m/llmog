@@ -221,9 +221,101 @@ export interface BatchImageState {
   detail?: string;
 }
 
+export type BatchTask = "free_annotation" | "reclassification";
+
+export interface ReclassStats {
+  images_total: number;
+  images_done: number;
+  images_skipped_no_label: number;
+  images_skipped_resume: number;
+  images_failed_read: number;
+  images_failed_server: number;
+  images_failed_unclassified: number;
+  boxes_seen: number;
+  boxes_malformed_line: number;
+  boxes_empty_crop: number;
+  boxes_dry_run: number;
+  boxes_model_call_failed: number;
+  boxes_bad_response: number;
+  boxes_classified: number;
+  boxes_low_confidence: number;
+  boxes_dropped_none: number;
+  boxes_skipped_small: number;
+  boxes_kept_small: number;
+  boxes_dropped_small: number;
+  images_skipped_all_small: number;
+  classes_discovered: string[];
+  elapsed_s: number;
+}
+
+export interface YoloDatasetSplit {
+  name: string;
+  eligible_images: number;
+  total_label_files: number;
+  total_boxes: number;
+}
+
+export interface YoloDataset {
+  id: string;
+  name: string;
+  source_type: "path" | "url" | "archive" | string;
+  source: string;
+  root_path: string;
+  yaml_path: string;
+  image_extensions: string;
+  created_at: number;
+  validated_at: number;
+  eligible_images: number;
+  total_boxes: number;
+  total_label_files: number;
+  classes: string[];
+  splits: YoloDatasetSplit[];
+}
+
+export interface YoloDatasetImportPayload {
+  source: string;
+  source_type?: "auto" | "path" | "url";
+  provider?: "auto" | "path" | "url";
+  image_extensions?: string;
+}
+
+export interface ReclassSettings {
+  class_mode: CategoryStrategy;
+  categories: string;
+  definitions: string;
+  init_class_map: boolean;
+  conf_threshold: number;
+  max_workers: number;
+  height: number;
+  width: number;
+  image_size: number | null;
+  crop_padding_pct: number;
+  recls_context: "crop" | "full_som";
+  crop_resize_ratio: number | null;
+  min_box_size: number;
+  small_box_action: "keep" | "drop";
+  drop_small_images: boolean;
+  drop_none: boolean;
+  none_labels: string;
+  num_samples: number | null;
+  shuffle: boolean;
+  seed: number;
+  start_index: number | null;
+  end_index: number | null;
+  max_consecutive_failures: number;
+  abort_on_server_down: boolean;
+}
+
+export interface ReclassRunPayload extends ReclassSettings {
+  dataset_id: string;
+  split?: string;
+  label?: string;
+}
+
 export interface BatchRun {
   id: string;
   batch_id?: string;
+  task?: BatchTask;
   status: "queued" | "running" | "done" | "cancelled" | "error";
   message: string;
   label?: string;
@@ -234,7 +326,12 @@ export interface BatchRun {
   running: number;
   stems?: string[];
   images?: BatchImageState[];
+  stats?: ReclassStats;
+  class_map?: Record<string, number>;
+  files?: string[];
+  files_count?: number;
   zip_available?: boolean;
+  zip_filename?: string;
   logs?: string;
   error?: string | null;
   started_at?: number;

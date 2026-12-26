@@ -21,13 +21,16 @@ import {
   ShieldCheck,
   Smile,
   Sparkles,
+  UploadCloud,
   X,
 } from "lucide-react";
 import type {
   DatasetImportResult,
   DatasetProvider,
   DatasetProvidersMeta,
+  YoloDataset,
 } from "../lib/types";
+import { importYoloDataset, uploadYoloDataset } from "../lib/api";
 import { cx } from "../lib/format";
 import { Badge, Button, Drawer, IconButton, Select, TextInput, Toggle } from "./ui";
 
@@ -358,6 +361,7 @@ function ImportResultCard({ note }: { note: ImportNote }) {
 export function DatasetImportDrawer({
   open,
   onClose,
+  mode = "images",
   onImport,
   importing = false,
   importNote = null,
@@ -365,10 +369,13 @@ export function DatasetImportDrawer({
   maxImportMb,
   maxImportFiles = 200,
   allowLocalImport = true,
+  onYoloDataset,
+  defaultImageExtensions = ".jpg,.jpeg,.png",
 }: {
   open: boolean;
   onClose: () => void;
-  onImport: (
+  mode?: "images" | "yolo";
+  onImport?: (
     input: DatasetImportInput,
     options: { queue: boolean },
   ) => void | boolean | Promise<void | boolean>;
@@ -378,6 +385,8 @@ export function DatasetImportDrawer({
   maxImportMb?: number;
   maxImportFiles?: number;
   allowLocalImport?: boolean;
+  onYoloDataset?: (dataset: YoloDataset) => void;
+  defaultImageExtensions?: string;
 }) {
   const [provider, setProvider] = useState<DatasetProvider>("auto");
   const [source, setSource] = useState("");
@@ -395,6 +404,16 @@ export function DatasetImportDrawer({
   const [elapsed, setElapsed] = useState(0);
   const [submitted, setSubmitted] = useState(false);
 
+  // YOLO dataset mode (reclassification) state.
+  const yoloFileRef = useRef<HTMLInputElement>(null);
+  const [yoloSourceType, setYoloSourceType] = useState<"path" | "url" | "upload">(
+    "path",
+  );
+  const [yoloFile, setYoloFile] = useState<File | null>(null);
+  const [yoloExtensions, setYoloExtensions] = useState(defaultImageExtensions);
+  const [yoloImporting, setYoloImporting] = useState(false);
+  const [yoloError, setYoloError] = useState<string | null>(null);
+
   const detected = useMemo(() => detectSourceProvider(source), [source]);
   const effective: DatasetProvider =
     provider === "auto" ? (source.trim() ? detected : "auto") : provider;
@@ -409,12 +428,19 @@ export function DatasetImportDrawer({
     setShowToken(false);
   }, [effective]);
 
+  const busy = importing || yoloImporting;
+
   useEffect(() => {
-    if (!importing) return;
+    if (!open) return;
+    setYoloError(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!busy) return;
     setElapsed(0);
     const id = window.setInterval(() => setElapsed((value) => value + 1), 1000);
     return () => window.clearInterval(id);
-  }, [importing]);
+  }, [busy]);
 
   const roboflowFormats = useMemo(() => {
     const raw = providerMeta?.roboflow_formats?.length
@@ -518,6 +544,447 @@ export function DatasetImportDrawer({
       /* The parent displays import errors in importNote. */
     }
   };
+
+  const canSubmitYolo = Boolean(
+    !yoloImporting &&
+      !importing &&
+      (yoloSourceType === "upload"
+        ? Boolean(yoloFile)
+        : source.trim().length > 0 &&
+          (yoloSourceType !== "path" || allowLocalImport)),
+  );
+
+  const selectYoloSourceType = (next: "path" | "url" | "upload") => {
+    if (next === yoloSourceType) return;
+    setYoloSourceType(next);
+    setSource("");
+    setYoloFile(null);
+    setYoloError(null);
+  };
+
+  const submitYoloImport = async (event: FormEvent) => {
+    event.preventDefault();
+    setSubmitted(true);
+    if (!canSubmitYolo) return;
+    setYoloImporting(true);
+    setYoloError(null);
+    const extensions = yoloExtensions.trim() || ".jpg,.jpeg,.png";
+    try {
+      let dataset: YoloDataset;
+      if (yoloSourceType === "upload") {
+        if (!yoloFile) return;
+        dataset = await uploadYoloDataset(yoloFile, extensions);
+      } else {
+        dataset = (
+          await importYoloDataset({
+            source: source.trim(),
+            source_type: yoloSourceType,
+            provider: yoloSourceType,
+            image_extensions: extensions,
+          })
+        ).dataset;
+      }
+      setSource("");
+      setYoloFile(null);
+      setSubmitted(false);
+      onYoloDataset?.(dataset);
+      onClose();
+    } catch (err) {
+      setYoloError(
+        err instanceof Error ? err.message : "Dataset validation failed.",
+      );
+    } finally {
+      setYoloImporting(false);
+    }
+  };
+
+  if (mode === "yolo") {
+    const yoloSourceOptions = [
+      {
+        value: "path" as const,
+        label: "Server path",
+        icon: <FolderOpen size={15} />,
+        hint: "Folder or archive on the server",
+      },
+      {
+        value: "url" as const,
+        label: "Direct URL",
+        icon: <Link2 size={15} />,
+        hint: "Direct archive link",
+      },
+      {
+        value: "upload" as const,
+        label: "Upload archive",
+        icon: <UploadCloud size={15} />,
+        hint: "Upload a .zip or .tar archive",
+      },
+    ];
+    return (
+      <Drawer
+        open={open}
+        onClose={onClose}
+        title={
+          <span className="flex items-center gap-2">
+            <Sparkles size={16} style={{ color: "var(--accent)" }} />
+            Import YOLO dataset
+          </span>
+        }
+      >
+        <form
+          className="flex flex-col gap-5"
+          onSubmit={(event) => void submitYoloImport(event)}
+        >
+          <section>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span
+                className="text-[11px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--muted)" }}
+              >
+                Dataset source
+              </span>
+              <Badge tone="neutral">YOLO</Badge>
+            </div>
+            <div
+              role="group"
+              aria-label="YOLO dataset source type"
+              className="grid grid-cols-3 gap-2"
+            >
+              {yoloSourceOptions.map((option) => {
+                const active = yoloSourceType === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    title={option.hint}
+                    disabled={yoloImporting}
+                    onClick={() => selectYoloSourceType(option.value)}
+                    className={cx(
+                      "flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-semibold transition-colors",
+                      "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2",
+                      "disabled:cursor-not-allowed disabled:opacity-50",
+                    )}
+                    style={{
+                      outlineColor: "var(--accent)",
+                      background: active
+                        ? "color-mix(in srgb, var(--accent) 14%, transparent)"
+                        : "var(--surface-2)",
+                      borderColor: active ? "var(--accent)" : "var(--border)",
+                      color: active ? "var(--accent)" : "var(--text-soft)",
+                    }}
+                  >
+                    {option.icon}
+                    <span className="truncate">{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {yoloSourceType === "upload" ? (
+            <section>
+              <label
+                htmlFor="yolo-dataset-file"
+                className="mb-1 block text-[11px] font-semibold"
+                style={{ color: "var(--text-soft)" }}
+              >
+                Dataset archive
+              </label>
+              <input
+                id="yolo-dataset-file"
+                ref={yoloFileRef}
+                type="file"
+                accept=".zip,.tar,.tar.gz,.tgz,.tar.bz2,.tbz2"
+                className="hidden"
+                disabled={yoloImporting}
+                onChange={(event) => {
+                  const file = event.target.files?.[0] || null;
+                  setYoloFile(file);
+                  setYoloError(null);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                disabled={yoloImporting}
+                onClick={() => yoloFileRef.current?.click()}
+                className="flex w-full items-center gap-3 rounded-xl border-2 border-dashed px-3 py-4 text-left transition-colors hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  borderColor: yoloFile ? "var(--accent)" : "var(--border-strong)",
+                  background: "var(--surface-2)",
+                }}
+              >
+                <span
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+                  style={{
+                    background: "color-mix(in srgb, var(--accent) 12%, transparent)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <UploadCloud size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block truncate text-[13px] font-semibold"
+                    style={{ color: "var(--text)" }}
+                  >
+                    {yoloFile ? yoloFile.name : "Choose a .zip or .tar archive"}
+                  </span>
+                  <span
+                    className="block truncate text-[11px]"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    {yoloFile
+                      ? `${(yoloFile.size / (1024 * 1024)).toFixed(1)} MB · click to replace`
+                      : "The archive is extracted to temporary storage and validated first."}
+                  </span>
+                </span>
+              </button>
+              {yoloFile ? (
+                <button
+                  type="button"
+                  disabled={yoloImporting}
+                  onClick={() => setYoloFile(null)}
+                  className="mt-1.5 text-[11px] font-semibold underline underline-offset-2 disabled:opacity-50"
+                  style={{ color: "var(--muted)" }}
+                >
+                  Clear file
+                </button>
+              ) : null}
+            </section>
+          ) : (
+            <section>
+              <label
+                htmlFor="yolo-dataset-source"
+                className="mb-1 block text-[11px] font-semibold"
+                style={{ color: "var(--text-soft)" }}
+              >
+                {yoloSourceType === "path"
+                  ? "Server dataset folder or archive"
+                  : "Direct archive URL"}
+              </label>
+              <div className="relative">
+                <span
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {yoloSourceType === "path" ? (
+                    <FolderOpen size={15} />
+                  ) : (
+                    <Link2 size={15} />
+                  )}
+                </span>
+                <input
+                  id="yolo-dataset-source"
+                  value={source}
+                  onChange={(event) => {
+                    setSource(event.target.value);
+                    setYoloError(null);
+                    setSubmitted(false);
+                  }}
+                  placeholder={
+                    yoloSourceType === "path"
+                      ? "/data/dataset or /data/dataset.zip"
+                      : "https://example.com/dataset.zip"
+                  }
+                  aria-label={
+                    yoloSourceType === "path"
+                      ? "Server dataset folder or archive"
+                      : "Direct archive URL"
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={yoloImporting}
+                  className="input !py-2.5 !pl-9 !pr-20 font-mono text-[12.5px]"
+                />
+                <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
+                  {source ? (
+                    <IconButton
+                      type="button"
+                      aria-label="Clear source"
+                      title="Clear"
+                      className="!h-7 !w-7"
+                      disabled={yoloImporting}
+                      onClick={() => setSource("")}
+                    >
+                      <X size={14} />
+                    </IconButton>
+                  ) : null}
+                  <IconButton
+                    type="button"
+                    aria-label="Paste from clipboard"
+                    title="Paste from clipboard"
+                    className="!h-7 !w-7"
+                    disabled={yoloImporting}
+                    onClick={() => void pasteSource()}
+                  >
+                    <ClipboardPaste size={14} />
+                  </IconButton>
+                </div>
+              </div>
+              {yoloSourceType === "path" && !allowLocalImport ? (
+                <div
+                  className="mt-2 flex items-start gap-1.5 text-[11px]"
+                  style={{ color: "var(--warn)" }}
+                >
+                  <AlertCircle size={13} className="mt-0.5 shrink-0" />
+                  <span>
+                    Server path import is disabled. Use an archive URL or upload
+                    an archive instead.
+                  </span>
+                </div>
+              ) : (
+                <div
+                  className="mt-1.5 text-[11px]"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {yoloSourceType === "path"
+                    ? "A folder containing data.yaml with images/ and labels/ (or split folders), or a .zip/.tar archive inside the allowed dataset roots."
+                    : "A direct link to a .zip, .tar, .tar.gz, .tgz, .tar.bz2 or .tbz2 archive. Redirects and private addresses are checked."}
+                </div>
+              )}
+            </section>
+          )}
+
+          <details
+            className="group rounded-xl border"
+            style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+          >
+            <summary
+              className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-xs font-semibold [&::-webkit-details-marker]:hidden"
+              style={{ color: "var(--text-soft)" }}
+            >
+              <span className="flex items-center gap-2">
+                <Settings2 size={14} style={{ color: "var(--muted)" }} />
+                Advanced options
+              </span>
+              <ChevronDown
+                size={15}
+                className="transition-transform group-open:rotate-180"
+                style={{ color: "var(--muted)" }}
+              />
+            </summary>
+            <div
+              className="border-t px-3 py-3"
+              style={{ borderColor: "var(--border)" }}
+            >
+              <MiniField
+                label="Image extensions"
+                htmlFor="yolo-image-extensions"
+                hint="Comma-separated extensions used to match images with label stems."
+              >
+                <TextInput
+                  id="yolo-image-extensions"
+                  value={yoloExtensions}
+                  onChange={(event) => setYoloExtensions(event.target.value)}
+                  placeholder=".jpg,.jpeg,.png"
+                  className="!py-2 font-mono text-[12.5px]"
+                  disabled={yoloImporting}
+                />
+              </MiniField>
+            </div>
+          </details>
+
+          <div
+            className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[11.5px]"
+            style={{
+              borderColor: "var(--border)",
+              background: "var(--surface-2)",
+              color: "var(--muted)",
+            }}
+          >
+            <Info size={14} className="mt-0.5 shrink-0" />
+            <span>
+              The server validates data.yaml, non-empty class names and matching
+              image/label pairs with at least one non-empty label before accepting
+              the dataset. Accepted archives are staged in managed storage; source
+              files are never modified.
+            </span>
+          </div>
+
+          {yoloError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--danger) 40%, var(--border))",
+                background:
+                  "color-mix(in srgb, var(--danger) 8%, transparent)",
+                color: "var(--text-soft)",
+              }}
+            >
+              <AlertCircle
+                size={15}
+                className="mt-0.5 shrink-0"
+                style={{ color: "var(--danger)" }}
+              />
+              <span className="break-words">{yoloError}</span>
+            </div>
+          ) : null}
+
+          <Button
+            type="submit"
+            loading={yoloImporting}
+            disabled={!canSubmitYolo || !open}
+            className="!w-full !py-2.5 text-[13px]"
+          >
+            {yoloImporting ? "Validating…" : "Validate and use dataset"}
+          </Button>
+
+          {yoloImporting ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border px-3 py-3"
+              style={{
+                borderColor:
+                  "color-mix(in srgb, var(--accent) 35%, var(--border))",
+                background:
+                  "color-mix(in srgb, var(--accent) 7%, transparent)",
+              }}
+            >
+              <div
+                className="flex items-center gap-2 text-[13px] font-semibold"
+                style={{ color: "var(--text)" }}
+              >
+                <Loader2
+                  size={15}
+                  className="shrink-0 animate-spin"
+                  style={{ color: "var(--accent)" }}
+                />
+                <span className="min-w-0 truncate">
+                  Validating and staging dataset…
+                </span>
+                <span
+                  className="ml-auto shrink-0 font-mono text-xs"
+                  style={{ color: "var(--muted)" }}
+                >
+                  {formatElapsed(elapsed)}
+                </span>
+              </div>
+              <div
+                className="mt-1 text-[11.5px] leading-relaxed"
+                style={{ color: "var(--muted)" }}
+              >
+                Downloading or extracting the archive, checking data.yaml and
+                counting matching images and non-empty labels.
+              </div>
+              <div
+                className="mt-2 h-1 overflow-hidden rounded-full"
+                style={{ background: "var(--surface-3)" }}
+              >
+                <div
+                  className="h-full w-1/3 animate-pulse rounded-full"
+                  style={{ background: "var(--accent)" }}
+                />
+              </div>
+            </div>
+          ) : null}
+        </form>
+      </Drawer>
+    );
+  }
 
   return (
     <Drawer

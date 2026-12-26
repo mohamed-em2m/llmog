@@ -4,7 +4,6 @@ import {
   CircleDashed,
   Copy,
   FileDown,
-  Image as ImageIcon,
   Layers,
   MoreHorizontal,
   Play,
@@ -24,19 +23,24 @@ import {
   importDatasetArchive,
   listRuns,
   listUploads,
+  listYoloDatasets,
   startBatch,
+  startReclass,
   subscribeSse,
   uploadImages,
   withToken,
 } from "../lib/api";
 import type {
   BatchRun,
+  BatchTask,
   CategoryStrategy,
   DatasetImportResult,
   ImageDetail,
   PipelineSettings,
   Preprocessing,
+  ReclassSettings,
   UploadItem,
+  YoloDataset,
 } from "../lib/types";
 import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
 import {
@@ -48,10 +52,17 @@ import { PipelinePanel } from "../components/PipelinePanel";
 import { PreprocessingPanel } from "../components/PreprocessingPanel";
 import { DetectionViewer } from "../components/DetectionViewer";
 import {
+  DEFAULT_RECLASS_SETTINGS,
+  ReclassSettingsPanel,
+} from "../components/ReclassSettingsPanel";
+import { ReclassResults } from "../components/ReclassResults";
+import { DatasetCard, YoloDatasetCard } from "../components/DatasetCard";
+import {
   Badge,
   Button,
   Card,
   CardHeader,
+  Collapsible,
   Drawer,
   EmptyState,
   PageHeader,
@@ -152,6 +163,56 @@ function andActive(run: BatchRun): boolean {
   return run.status === "queued" || run.status === "running";
 }
 
+function shortTaskLabel(task?: string): string {
+  return task === "reclassification" ? "Reclass" : "Annotate";
+}
+
+function categorySummary(category: CategoryValue): string {
+  const classes = category.classes
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const parts = [
+    category.strategy.charAt(0).toUpperCase() + category.strategy.slice(1),
+  ];
+  if (category.preset && category.preset !== "Custom / Blank") {
+    parts.push(category.preset);
+  }
+  if (category.strategy === "free") {
+    parts.push(classes.length ? "domain hint" : "open vocabulary");
+  } else {
+    parts.push(classes.length ? `${classes.length} class(es)` : "no classes");
+  }
+  return parts.join(" · ");
+}
+
+function pipelineSummary(pipeline: PipelineSettings): string {
+  const parts = [
+    `${pipeline.max_rounds} round${pipeline.max_rounds === 1 ? "" : "s"}`,
+  ];
+  if (pipeline.max_rounds > 1) {
+    parts.push(`score ≥ ${pipeline.score_threshold}`);
+  }
+  parts.push(
+    `${pipeline.concurrency} worker${pipeline.concurrency === 1 ? "" : "s"}`,
+  );
+  if (pipeline.write_yolo_labels) parts.push("YOLO labels");
+  return parts.join(" · ");
+}
+
+function prepSummary(prep: Preprocessing): string {
+  if (!prep.enabled) return "Off · model receives original image";
+  const parts = [`${prep.short_edge}px edge`];
+  if (prep.contrast_method && prep.contrast_method !== "none") {
+    parts.push(prep.contrast_method);
+  }
+  if (prep.som_enabled) parts.push("SoM");
+  if (prep.tiling_enabled) parts.push("tiled");
+  if (prep.pad_square) parts.push("square");
+  if (prep.crop_verify_enabled) parts.push("crop verify");
+  return parts.join(" · ");
+}
+
 export function BatchPage() {
   const { settings, meta, updateSettings, reloadSettings, toast } = useApp();
 
@@ -161,9 +222,17 @@ export function BatchPage() {
   const [importing, setImporting] = useState(false);
   const [importNote, setImportNote] = useState<ImportNote | null>(null);
 
+  const [task, setTask] = useState<BatchTask>("free_annotation");
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [pipeline, setPipeline] = useState<PipelineSettings | null>(null);
   const [prep, setPrep] = useState<Preprocessing | null>(null);
+
+  const [reclassSettings, setReclassSettings] = useState<ReclassSettings>({
+    ...DEFAULT_RECLASS_SETTINGS,
+  });
+  const [yoloDatasets, setYoloDatasets] = useState<YoloDataset[]>([]);
+  const [activeDataset, setActiveDataset] = useState<YoloDataset | null>(null);
+  const [selectedSplit, setSelectedSplit] = useState<string>("all");
 
   const [run, setRun] = useState<BatchRun | null>(null);
   const [history, setHistory] = useState<BatchRun[]>([]);
@@ -217,6 +286,19 @@ export function BatchPage() {
     void listUploads()
       .then((res) => setUploads(res.items))
       .catch(() => undefined);
+    void listYoloDatasets()
+      .then((res) => {
+        setYoloDatasets(res.datasets);
+        setActiveDataset((prev) => {
+          if (prev) {
+            return (
+              res.datasets.find((item) => item.id === prev.id) ?? prev
+            );
+          }
+          return res.datasets[0] ?? null;
+        });
+      })
+      .catch(() => undefined);
     void refreshRuns();
   }, [refreshRuns]);
 
@@ -262,7 +344,12 @@ export function BatchPage() {
         if (terminal) {
           stop?.();
           if (snap.status === "done") {
-            toast("Batch complete.", "success");
+            toast(
+              snap.task === "reclassification"
+                ? "Reclassification complete."
+                : "Batch complete.",
+              "success",
+            );
           } else if (snap.status === "error") {
             toast(snap.error || "Batch failed.", "error");
           } else {
@@ -430,6 +517,66 @@ export function BatchPage() {
     }
   };
 
+  const updateReclassSettings = (patch: Partial<ReclassSettings>) => {
+    setReclassSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleDatasetImported = useCallback((dataset: YoloDataset) => {
+    setYoloDatasets((prev) => [
+      dataset,
+      ...prev.filter((item) => item.id !== dataset.id),
+    ]);
+    setActiveDataset(dataset);
+    setSelectedSplit("all");
+  }, []);
+
+  const handleDatasetValidated = useCallback((dataset: YoloDataset) => {
+    setYoloDatasets((prev) =>
+      prev.map((item) => (item.id === dataset.id ? dataset : item)),
+    );
+    setActiveDataset((prev) =>
+      prev && prev.id === dataset.id ? dataset : prev,
+    );
+    setSelectedSplit((prev) => {
+      if (prev === "all") return prev;
+      return dataset.splits.some((split) => split.name === prev) ? prev : "all";
+    });
+  }, []);
+
+  const handleSelectDataset = (id: string) => {
+    const next = yoloDatasets.find((item) => item.id === id) ?? null;
+    setActiveDataset(next);
+    setSelectedSplit("all");
+  };
+
+  const startReclassRun = async () => {
+    if (!meta || starting) return;
+    if (!activeDataset) {
+      toast("Import and validate a YOLO dataset first.", "error");
+      return;
+    }
+    setStarting(true);
+    try {
+      const res = await startReclass({
+        ...reclassSettings,
+        dataset_id: activeDataset.id,
+        split: selectedSplit,
+        label: `Reclassification · ${activeDataset.name}`,
+      });
+      followLiveRef.current = true;
+      setHistory((prev) => upsertRun(prev, res.run));
+      setRun(res.run.status === "running" ? res.run : activeJob || res.run);
+      void refreshRuns();
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : "Could not start reclassification.",
+        "error",
+      );
+    } finally {
+      setStarting(false);
+    }
+  };
+
   const enqueueBatch = async (imageIds: string[], label?: string): Promise<boolean> => {
     if (!category || !pipeline || !prep || !settings) return false;
     if (!imageIds.length) {
@@ -474,6 +621,10 @@ export function BatchPage() {
   };
 
   const start = async () => {
+    if (task === "reclassification") {
+      await startReclassRun();
+      return;
+    }
     if (!selected.size) {
       toast("Select at least one image.", "error");
       return;
@@ -583,6 +734,7 @@ export function BatchPage() {
       ? Math.round((progressJob.done / progressJob.total) * 100)
       : 0;
   const stems = run?.stems || [];
+  const isReclassRun = run?.task === "reclassification";
   const registry = useMemo(() => {
     const map = new Map<string, { state: string; rounds_done: number; score: number | null }>();
     (run?.images || []).forEach((img) => map.set(img.stem, img));
@@ -615,7 +767,11 @@ export function BatchPage() {
     const url = withToken(`/api/batch/runs/${run.id}/download`);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `batch_${run.id}.zip`;
+    a.download =
+      run.zip_filename ||
+      (run.task === "reclassification"
+        ? `labels_${run.id}.zip`
+        : `batch_${run.id}.zip`);
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -639,7 +795,23 @@ export function BatchPage() {
                   ? `${run.message} · ${run.done}/${run.total || run.planned || 0} done${
                       run.failed ? ` · ${run.failed} failed` : ""
                     }${run.running ? ` · ${run.running} running` : ""}`
-                  : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`}
+                  : task === "reclassification"
+                    ? activeDataset
+                      ? `${activeDataset.name} · ${
+                          selectedSplit === "all"
+                            ? activeDataset.eligible_images
+                            : (activeDataset.splits.find(
+                                (item) => item.name === selectedSplit,
+                              )?.eligible_images ?? 0)
+                        } image(s) · ${
+                          selectedSplit === "all"
+                            ? activeDataset.total_boxes
+                            : (activeDataset.splits.find(
+                                (item) => item.name === selectedSplit,
+                              )?.total_boxes ?? 0)
+                        } box(es) · ${activeDataset.classes.length} dataset class(es)`
+                      : "Import and validate a YOLO dataset to reclassify"
+                    : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`}
             </span>
             {queuedJobs.length ? (
               <Badge tone="warn">{queuedJobs.length} queued</Badge>
@@ -668,8 +840,19 @@ export function BatchPage() {
               <Square size={14} /> Stop
             </Button>
           ) : (
-            <Button onClick={start} loading={starting} disabled={!selected.size}>
-              <Play size={15} /> Start batch
+            <Button
+              onClick={() => void start()}
+              loading={starting}
+              disabled={
+                task === "reclassification"
+                  ? !activeDataset
+                  : !selected.size
+              }
+            >
+              <Play size={15} />{" "}
+              {task === "reclassification"
+                ? "Start reclassification"
+                : "Start free annotation"}
             </Button>
           )
         }
@@ -711,8 +894,11 @@ export function BatchPage() {
                     >
                       #{idx + 1} · {job.label || `run_${job.id}`}
                     </div>
-                    <div className="text-[10px]" style={{ color: "var(--muted)" }}>
-                      {job.planned || job.total || 0} image(s) · waiting
+                    <div className="flex items-center gap-1.5 text-[10px]" style={{ color: "var(--muted)" }}>
+                      <Badge tone={job.task === "reclassification" ? "info" : "neutral"}>
+                        {shortTaskLabel(job.task)}
+                      </Badge>
+                      <span>{job.planned || job.total || 0} image(s) · waiting</span>
                     </div>
                   </div>
                   <button
@@ -748,69 +934,154 @@ export function BatchPage() {
         {/* Left: inputs and settings */}
         <div className="flex flex-col gap-4">
           <Card className="p-4">
-            <CardHeader
-              icon={<ImageIcon size={17} />}
-              title="Images"
-              subtitle="Upload files, folders or archives, or import from Kaggle, Hugging Face, Roboflow, a URL or a server path."
+            <div className="label">Task</div>
+            <Segmented
+              value={task}
+              options={[
+                { value: "free_annotation", label: "Free annotation" },
+                { value: "reclassification", label: "Reclassification" },
+              ]}
+              onChange={setTask}
             />
-            <div className="mt-3">
-              <ImageGallery
-                items={uploads}
-                selected={selected}
-                onToggle={(id) =>
-                  setSelected((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(id)) next.delete(id);
-                    else next.add(id);
-                    return next;
-                  })
+            <div className="hint mt-2">
+              {task === "free_annotation"
+                ? "Detect objects from scratch on library images with the detector/judge pipeline."
+                : "Relabel boxes in a validated YOLO dataset imported from a server path, archive URL or archive upload — original files are never modified."}
+            </div>
+          </Card>
+
+          {task === "free_annotation" ? (
+            <>
+              <DatasetCard
+                subtitle="Free annotation image library — upload files, folders or archives, or import from Kaggle, Hugging Face, Roboflow, a URL or a server path."
+                badges={
+                  <>
+                    <Badge tone="accent">Library</Badge>
+                    <Badge tone="neutral">{uploads.length} image(s)</Badge>
+                    <Badge tone={selected.size ? "ok" : "neutral"}>
+                      {selected.size} selected
+                    </Badge>
+                  </>
                 }
-                onClearSelection={() => setSelected(new Set())}
-                onUpload={handleUpload}
-                onDelete={handleDelete}
-                uploading={uploading}
-                maxImages={maxImages}
-                onImport={handleImportSource}
-                importing={importing}
-                importNote={importNote}
-                maxImportMb={meta.limits.max_import_mb}
-                maxImportFiles={meta.limits.max_import_files}
-                allowLocalImport={meta.limits.allow_local_import}
-                providerMeta={meta.dataset_providers}
-              />
-            </div>
-          </Card>
+              >
+                <ImageGallery
+                  items={uploads}
+                  selected={selected}
+                  onToggle={(id) =>
+                    setSelected((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(id)) next.delete(id);
+                      else next.add(id);
+                      return next;
+                    })
+                  }
+                  onSelectAll={() =>
+                    setSelected(new Set(uploads.map((item) => item.id)))
+                  }
+                  onClearSelection={() => setSelected(new Set())}
+                  onUpload={handleUpload}
+                  onDelete={handleDelete}
+                  uploading={uploading}
+                  maxImages={maxImages}
+                  onImport={handleImportSource}
+                  importing={importing}
+                  importNote={importNote}
+                  maxImportMb={meta.limits.max_import_mb}
+                  maxImportFiles={meta.limits.max_import_files}
+                  allowLocalImport={meta.limits.allow_local_import}
+                  providerMeta={meta.dataset_providers}
+                />
+              </DatasetCard>
 
-          <Card className="p-4">
-            <CardHeader
-              icon={<Settings2 size={17} />}
-              title="Settings"
-              subtitle="Categories, detector/judge loop, and preprocessing."
-            />
-            <div className="mt-4 flex flex-col gap-4">
-              <section>
-                <div className="label">Categories</div>
-                <CategoryPanel value={category} onChange={(patch) => setCategory({ ...category, ...patch })} meta={meta} />
-              </section>
+              <Card className="p-4">
+                <CardHeader
+                  icon={<Settings2 size={17} />}
+                  title="Free annotation settings"
+                  subtitle="Dynamic sections with one-line summaries. Values are kept when you switch tasks."
+                />
+                <div className="mt-4 flex flex-col gap-2.5">
+                  <Collapsible
+                    title="Categories"
+                    subtitle={categorySummary(category)}
+                    defaultOpen
+                    right={<Badge tone="accent">{category.strategy}</Badge>}
+                  >
+                    <CategoryPanel
+                      value={category}
+                      onChange={(patch) => setCategory({ ...category, ...patch })}
+                      meta={meta}
+                    />
+                  </Collapsible>
 
-              <section className="border-t pt-4" style={{ borderColor: "var(--border)" }}>
-                <div className="label">Detector / judge loop</div>
-                <PipelinePanel value={pipeline} onChange={(patch) => setPipeline({ ...pipeline, ...patch })} />
-                <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
-                  Prompt overrides come from the{" "}
-                  <a href="/prompts" className="font-semibold underline" style={{ color: "var(--accent)" }}>
-                    Prompt Templates
-                  </a>{" "}
-                  tab ({settings.prompts.customize ? "custom prompts enabled" : "built-in prompts"}).
+                  <Collapsible
+                    title="Detector / judge loop"
+                    subtitle={pipelineSummary(pipeline)}
+                    right={
+                      <Badge tone={pipeline.max_rounds > 1 ? "info" : "neutral"}>
+                        {pipeline.max_rounds > 1
+                          ? `${pipeline.max_rounds} rounds`
+                          : "1 round"}
+                      </Badge>
+                    }
+                  >
+                    <PipelinePanel
+                      value={pipeline}
+                      onChange={(patch) => setPipeline({ ...pipeline, ...patch })}
+                    />
+                    <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
+                      Prompt overrides come from the{" "}
+                      <a href="/prompts" className="font-semibold underline" style={{ color: "var(--accent)" }}>
+                        Prompt Templates
+                      </a>{" "}
+                      tab ({settings.prompts.customize ? "custom prompts enabled" : "built-in prompts"}).
+                    </div>
+                  </Collapsible>
+
+                  <Collapsible
+                    title="Preprocessing"
+                    subtitle={prepSummary(prep)}
+                    right={
+                      <Badge tone={prep.enabled ? "ok" : "neutral"}>
+                        {prep.enabled ? "On" : "Off"}
+                      </Badge>
+                    }
+                  >
+                    <PreprocessingPanel
+                      value={prep}
+                      onChange={(patch) => setPrep({ ...prep, ...patch })}
+                    />
+                  </Collapsible>
                 </div>
-              </section>
-
-              <section className="border-t pt-4" style={{ borderColor: "var(--border)" }}>
-                <div className="label">Preprocessing</div>
-                <PreprocessingPanel value={prep} onChange={(patch) => setPrep({ ...prep, ...patch })} />
-              </section>
-            </div>
-          </Card>
+              </Card>
+            </>
+          ) : (
+            <>
+              <YoloDatasetCard
+                dataset={activeDataset}
+                datasets={yoloDatasets}
+                split={selectedSplit}
+                onSplitChange={setSelectedSplit}
+                onSelectDataset={handleSelectDataset}
+                onDatasetImported={handleDatasetImported}
+                onDatasetValidated={handleDatasetValidated}
+                allowLocalImport={meta.limits.allow_local_import}
+                disabled={starting}
+              />
+              <Card className="p-4">
+                <CardHeader
+                  icon={<Settings2 size={17} />}
+                  title="Reclassification settings"
+                  subtitle="Class mapping, relabel options and filters. Values are kept when you switch tasks."
+                />
+                <div className="mt-4">
+                  <ReclassSettingsPanel
+                    value={reclassSettings}
+                    onChange={updateReclassSettings}
+                  />
+                </div>
+              </Card>
+            </>
+          )}
         </div>
 
         {/* Right: results */}
@@ -818,17 +1089,23 @@ export function BatchPage() {
           <Card className="flex min-h-[320px] flex-col p-4">
             <CardHeader
               icon={<Layers size={17} />}
-              title="Results"
+              title={isReclassRun ? "Reclassification results" : "Results"}
               subtitle={
-                stems.length
-                  ? `${stems.length} image(s) in this run`
-                  : run
-                    ? run.status === "queued"
-                      ? "Waiting in queue…"
-                      : run.status === "running"
-                        ? "Processing images…"
-                        : "No result images in this run."
-                    : "Run a batch to populate results."
+                isReclassRun && run
+                  ? run.status === "queued"
+                    ? "Waiting in queue…"
+                    : run.status === "running"
+                      ? "Relabeling boxes live…"
+                      : `${run.files_count ?? run.files?.length ?? 0} relabeled label file(s)`
+                  : stems.length
+                    ? `${stems.length} image(s) in this run`
+                    : run
+                      ? run.status === "queued"
+                        ? "Waiting in queue…"
+                        : run.status === "running"
+                          ? "Processing images…"
+                          : "No result images in this run."
+                      : "Run a batch to populate results."
               }
               actions={
                 <div className="flex flex-wrap items-center justify-end gap-2">
@@ -837,27 +1114,45 @@ export function BatchPage() {
                       aria-label="Run history"
                       value={run?.id || ""}
                       onChange={(e) => selectHistoryRun(e.target.value)}
-                      className="!w-auto max-w-[220px] !py-1.5 !text-xs"
+                      className="!w-auto max-w-[250px] !py-1.5 !text-xs"
                     >
                       {!run ? <option value="">Run history</option> : null}
                       {runOptions.map((item) => (
                         <option key={item.id} value={item.id}>
-                          run_{item.id} · {item.total || item.planned || 0} img · {item.status}
+                          run_{item.id} · {shortTaskLabel(item.task)} ·{" "}
+                          {item.total || item.planned || 0} img · {item.status}
                         </option>
                       ))}
                     </Select>
                   ) : null}
-                  <Badge tone={stems.length ? "accent" : "neutral"}>{stems.length} results</Badge>
+                  <Badge
+                    tone={
+                      isReclassRun
+                        ? (run?.files_count ?? run?.files?.length ?? 0)
+                          ? "accent"
+                          : "neutral"
+                        : stems.length
+                          ? "accent"
+                          : "neutral"
+                    }
+                  >
+                    {isReclassRun
+                      ? `${run?.files_count ?? run?.files?.length ?? 0} labels`
+                      : `${stems.length} results`}
+                  </Badge>
                   {run?.zip_available ? (
                     <Button variant="ghost" className="!px-2.5 !py-1.5 text-xs" onClick={downloadZip}>
-                      <FileDown size={14} /> Download ZIP
+                      <FileDown size={14} />{" "}
+                      {isReclassRun ? "Download labels ZIP" : "Download ZIP"}
                     </Button>
                   ) : null}
                 </div>
               }
             />
             <div className="mt-3">
-              {stems.length ? (
+              {isReclassRun && run ? (
+                <ReclassResults run={run} />
+              ) : stems.length ? (
                 <div className="scroll-thin grid max-h-[560px] grid-cols-2 gap-3 overflow-auto pr-1 sm:grid-cols-3">
                   {stems.map((stem) => {
                     const info = registry.get(stem);
@@ -912,7 +1207,11 @@ export function BatchPage() {
                 <EmptyState
                   icon={<Layers size={24} />}
                   title="No results yet"
-                  description="Select images, tune the categories, then start a batch. Results appear here live over a streaming connection."
+                  description={
+                    task === "reclassification"
+                      ? "Import and validate a YOLO dataset, pick the splits to process, then start reclassification. Relabeled files and stats appear here live."
+                      : "Select images, tune the categories, then start a batch. Results appear here live over a streaming connection."
+                  }
                 />
               )}
             </div>

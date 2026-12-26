@@ -11,7 +11,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from ..schemas import BatchRunRequest
+from ..schemas import BatchRunRequest, ReclassRunRequest
 from ..services import batch_service
 
 router = APIRouter(prefix="/api/batch", tags=["batch"])
@@ -21,6 +21,17 @@ router = APIRouter(prefix="/api/batch", tags=["batch"])
 def create_run(payload: BatchRunRequest) -> Dict[str, Any]:
     try:
         job = batch_service.start_batch(payload.model_dump(), payload.images)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"run": job.snapshot()}
+
+
+@router.post("/runs/reclass")
+def create_reclass_run(payload: ReclassRunRequest) -> Dict[str, Any]:
+    try:
+        job = batch_service.start_reclass_batch(payload.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:
@@ -136,10 +147,16 @@ def download_run(run_id: str):
     zip_path = batch_service.zip_path_for(run_id)
     if zip_path is None:
         raise HTTPException(status_code=404, detail="No ZIP archive for this run.")
+    summary = batch_service.run_summary(run_id) or {}
+    filename = (
+        f"labels_{run_id}.zip"
+        if summary.get("task") == "reclassification"
+        else f"batch_{run_id}.zip"
+    )
     return FileResponse(
         zip_path,
         media_type="application/zip",
-        filename=f"batch_{run_id}.zip",
+        filename=filename,
     )
 
 

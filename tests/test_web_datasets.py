@@ -6,6 +6,8 @@ import base64
 import copy
 import io
 import json
+import stat
+import tarfile
 import threading
 import time
 import zipfile
@@ -864,3 +866,549 @@ def test_download_to_path_does_not_forward_auth_across_unrelated_hosts(
     )
     # Never sent to an unrelated redirect host.
     assert calls[2] == ("https://evil.test/file.png", None)
+
+
+
+def _make_yolo_flat_dataset(root: Path, *, yaml_names_list=None):
+    images = root / "images"
+    labels = root / "labels"
+    images.mkdir(parents=True, exist_ok=True)
+    labels.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 64), color=(120, 180, 90)).save(images / "a.png")
+    Image.new("RGB", (64, 64), color=(90, 120, 180)).save(images / "b.png")
+    (labels / "a.txt").write_text("0 0.5 0.5 0.5 0.5\n", encoding="utf-8")
+    (labels / "b.txt").write_text("0 0.25 0.25 0.5 0.5\n", encoding="utf-8")
+    (labels / "empty.txt").write_text("", encoding="utf-8")
+    names = yaml_names_list or ["old"]
+    yaml_lines = ["path: .", "train: images", "val: images", "names:"]
+    yaml_lines += [f"  - {name}" for name in names]
+    yaml_path = root / "data.yaml"
+    yaml_text = "\n".join(yaml_lines) + "\n"
+    yaml_path.write_text(yaml_text, encoding="utf-8")
+    return images, labels, yaml_path, yaml_text
+
+
+def _make_yolo_split_dataset(root: Path):
+    for split, name, color in (
+        ("train", "a.png", (120, 180, 90)),
+        ("valid", "b.png", (90, 120, 180)),
+    ):
+        images = root / split / "images"
+        labels = root / split / "labels"
+        images.mkdir(parents=True, exist_ok=True)
+        labels.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (64, 64), color=color).save(images / name)
+        (labels / f"{Path(name).stem}.txt").write_text(
+            "0 0.5 0.5 0.5 0.5\n", encoding="utf-8"
+        )
+    yaml_path = root / "data.yaml"
+    yaml_path.write_text(
+        "path: .\ntrain: train/images\nval: valid/images\nnames:\n  - old\n",
+        encoding="utf-8",
+    )
+    return yaml_path
+
+
+def _wait_for_done(run_id: str):
+    _wait_for(
+        lambda: batch_service.get_job(run_id).status
+        in ("done", "error", "cancelled")
+    )
+    return batch_service.get_job(run_id)
+
+
+def _yaml_archive_bytes(wrapper: str = "dataset", *, include_labels: bool = True) -> bytes:
+    files: dict[str, bytes] = {
+        f"{wrapper}/data.yaml": b"path: .\ntrain: images\nnames:\n  - old\n",
+        f"{wrapper}/images/a.png": _png_bytes(),
+    }
+    if include_labels:
+        files[f"{wrapper}/labels/a.txt"] = b"0 0.5 0.5 0.5 0.5\n"
+    return _zip_bytes(files)
+
+
+def test_reclass_import_run_produces_zip_without_mutating_source(
+    isolated, monkeypatch
+):
+    import auto_annotation.single_image as single_image
+    import yaml
+    from api.services import reclass_service
+
+    runs_dir = isolated["tmp"] / "runs"
+    runs_dir.mkdir()
+    monkeypatch.setattr(config, "RUNS_DIR", runs_dir)
+
+    dataset = isolated["roots"] / "dataset"
+    images, labels, yaml_path, original_yaml = _make_yolo_flat_dataset(dataset)
+    original_labels = {
+        name: (labels / name).read_text(encoding="utf-8")
+        for name in ("a.txt", "b.txt")
+    }
+    original_images = {
+        "a.png": (images / "a.png").read_bytes(),
+        "b.png": (images / "b.png").read_bytes(),
+    }
+
+    monkeypatch.setattr(
+        reclass_service,
+        "_build_client",
+        lambda endpoint, workers: (object(), "fake-model", 1),
+    )
+    monkeypatch.setattr(
+        single_image,
+        "detect_defect",
+        lambda *args, **kwargs: {"class": "crack", "confidence": 4},
+    )
+
+    with TestClient(app) as client:
+        imported = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(dataset), "provider": "path"},
+        )
+        assert imported.status_code == 200, imported.text
+        ds = imported.json()["dataset"]
+        assert ds["eligible_images"] == 2
+        assert ds["total_boxes"] == 2
+        assert ds["classes"] == ["old"]
+        assert ds["splits"][0]["name"] == "default"
+        dataset_id = ds["id"]
+
+        listed = client.get("/api/datasets/yolo").json()["datasets"]
+        assert any(item["id"] == dataset_id for item in listed)
+
+        # Outside configured roots are rejected.
+        outside = isolated["tmp"] / "outside"
+        outside.mkdir()
+        rejected = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(outside), "provider": "path"},
+        )
+        assert rejected.status_code == 400
+        assert "outside" in rejected.json()["detail"].lower()
+
+        started = client.post(
+            "/api/batch/runs/reclass",
+            json={
+                "dataset_id": dataset_id,
+                "split": "all",
+                "class_mode": "hybrid",
+                "definitions": "- crack: surface crack",
+                "conf_threshold": 2,
+                "max_workers": 1,
+            },
+        )
+        assert started.status_code == 200
+        run = started.json()["run"]
+        assert run["task"] == "reclassification"
+        run_id = run["id"]
+
+        job = _wait_for_done(run_id)
+        assert job.status == "done", f"{job.message}\n{job.logs}"
+
+        summary = client.get(f"/api/batch/runs/{run_id}").json()
+        assert summary["task"] == "reclassification"
+        assert summary["files"] == ["a.txt", "b.txt"]
+        assert summary["files_count"] == 2
+        assert summary["class_map"] == {"old": 0, "crack": 1}
+        assert summary["stats"]["boxes_classified"] == 2
+        assert summary["stats"]["classes_discovered"] == ["crack"]
+        assert summary["zip_available"] is True
+        assert summary["zip_filename"] == f"labels_{run_id}.zip"
+
+        download = client.get(f"/api/batch/runs/{run_id}/download")
+        assert download.status_code == 200
+        assert f"labels_{run_id}.zip" in download.headers["content-disposition"]
+        with zipfile.ZipFile(io.BytesIO(download.content)) as zf:
+            names = set(zf.namelist())
+            assert "labels/a.txt" in names
+            assert "labels/b.txt" in names
+            assert "data.yaml" in names
+            assert ".checkpoint.json" not in names
+            assert zf.read("labels/a.txt").decode().startswith("1 ")
+            updated_yaml = yaml.safe_load(zf.read("data.yaml"))
+            assert updated_yaml["names"] == ["old", "crack"]
+
+        # Source files are never modified in place.
+        for name, expected in original_labels.items():
+            assert (labels / name).read_text(encoding="utf-8") == expected
+        assert yaml_path.read_text(encoding="utf-8") == original_yaml
+        for name, expected in original_images.items():
+            assert (images / name).read_bytes() == expected
+
+        # Disk hydration keeps task metadata and does not treat output/ as an image stem.
+        _wait_for(lambda: batch_service._ACTIVE_ID is None)
+        with batch_service._JOB_LOCK:
+            batch_service._JOBS.clear()
+        listed = client.get("/api/batch/runs").json()["runs"]
+        disk = next(item for item in listed if item["id"] == run_id)
+        assert disk["task"] == "reclassification"
+        assert disk["files_count"] == 2
+        assert disk["zip_available"] is True
+        full = client.get(f"/api/batch/runs/{run_id}").json()
+        assert full["task"] == "reclassification"
+        assert full["stems"] == []
+        assert full["files"] == ["a.txt", "b.txt"]
+        assert client.get(f"/api/batch/runs/{run_id}/download").status_code == 200
+
+
+def test_reclass_split_dataset_preserves_split_folders(isolated, monkeypatch):
+    import auto_annotation.single_image as single_image
+    from api.services import reclass_service
+
+    runs_dir = isolated["tmp"] / "runs"
+    runs_dir.mkdir()
+    monkeypatch.setattr(config, "RUNS_DIR", runs_dir)
+    dataset = isolated["roots"] / "split_dataset"
+    dataset.mkdir()
+    _make_yolo_split_dataset(dataset)
+    monkeypatch.setattr(
+        reclass_service,
+        "_build_client",
+        lambda endpoint, workers: (object(), "fake-model", 1),
+    )
+    monkeypatch.setattr(
+        single_image,
+        "detect_defect",
+        lambda *args, **kwargs: {"class": "old", "confidence": 4},
+    )
+
+    with TestClient(app) as client:
+        ds = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(dataset), "provider": "path"},
+        ).json()["dataset"]
+        assert {s["name"] for s in ds["splits"]} == {"train", "valid"}
+        assert ds["eligible_images"] == 2
+
+        started = client.post(
+            "/api/batch/runs/reclass",
+            json={"dataset_id": ds["id"], "split": "all", "class_mode": "hybrid"},
+        )
+        assert started.status_code == 200
+        run_id = started.json()["run"]["id"]
+        assert _wait_for_done(run_id).status == "done"
+        full = client.get(f"/api/batch/runs/{run_id}").json()
+        assert full["files"] == ["train/a.txt", "valid/b.txt"]
+        download = client.get(f"/api/batch/runs/{run_id}/download")
+        with zipfile.ZipFile(io.BytesIO(download.content)) as zf:
+            names = set(zf.namelist())
+            assert "labels/train/a.txt" in names
+            assert "labels/valid/b.txt" in names
+
+        # Split selection restricts the run to one split and rejects unknown ones.
+        bad = client.post(
+            "/api/batch/runs/reclass",
+            json={"dataset_id": ds["id"], "split": "nope"},
+        )
+        assert bad.status_code == 400
+        train_only = client.post(
+            "/api/batch/runs/reclass",
+            json={"dataset_id": ds["id"], "split": "train"},
+        )
+        assert train_only.status_code == 200
+        train_id = train_only.json()["run"]["id"]
+        assert _wait_for_done(train_id).status == "done"
+        assert client.get(f"/api/batch/runs/{train_id}").json()["files"] == [
+            "train/a.txt"
+        ]
+
+
+def test_yolo_dataset_archive_upload_url_and_invalid_rejection(isolated, monkeypatch):
+    from api.services import yolo_dataset
+
+    with TestClient(app) as client:
+        # Valid uploaded archive with a wrapping folder.
+        upload = client.post(
+            "/api/datasets/yolo/upload",
+            files={"file": ("yolo.zip", _yaml_archive_bytes(), "application/zip")},
+        )
+        assert upload.status_code == 200, upload.text
+        ds = upload.json()["dataset"]
+        assert ds["source_type"] == "archive"
+        assert ds["name"] == "yolo"
+        assert ds["eligible_images"] == 1
+        staged = isolated["tmp"] / "web_data" / "yolo_datasets" / ds["id"] / "files"
+        assert (staged / "data.yaml").is_file()
+
+        # Archive missing labels is rejected and not registered.
+        bad_upload = client.post(
+            "/api/datasets/yolo/upload",
+            files={
+                "file": (
+                    "bad.zip",
+                    _yaml_archive_bytes(include_labels=False),
+                    "application/zip",
+                )
+            },
+        )
+        assert bad_upload.status_code == 400
+        assert "label" in bad_upload.json()["detail"].lower()
+        assert len(client.get("/api/datasets/yolo").json()["datasets"]) == 1
+
+        # Zip-slip path is rejected and leaves no extra dataset.
+        slip_buf = io.BytesIO()
+        with zipfile.ZipFile(slip_buf, "w") as zf:
+            zf.writestr("../evil.txt", b"x")
+        slip = client.post(
+            "/api/datasets/yolo/upload",
+            files={"file": ("slip.zip", slip_buf.getvalue(), "application/zip")},
+        )
+        assert slip.status_code == 400
+        assert "unsafe path" in slip.json()["detail"].lower()
+        assert len(client.get("/api/datasets/yolo").json()["datasets"]) == 1
+
+        # URL archive import uses the shared download path and stages the dataset.
+        archive = _yaml_archive_bytes()
+
+        def fake_download(url, dest, max_bytes, **kwargs):
+            assert max_bytes == config.MAX_YOLO_DATASET_BYTES
+            dest.write_bytes(archive)
+            return url, "application/zip"
+
+        monkeypatch.setattr(
+            yolo_dataset.dataset_import, "_validate_url", lambda url: url
+        )
+        monkeypatch.setattr(
+            yolo_dataset.dataset_import, "_download_to_path", fake_download
+        )
+        url_res = client.post(
+            "/api/datasets/yolo/import",
+            json={
+                "source": "https://example.test/files/defects.zip",
+                "provider": "url",
+            },
+        )
+        assert url_res.status_code == 200, url_res.text
+        url_ds = url_res.json()["dataset"]
+        assert url_ds["source_type"] == "url"
+        assert url_ds["source"] == "https://example.test/files/defects.zip"
+        assert url_ds["eligible_images"] == 1
+
+        # Staged datasets can be removed.
+        deleted = client.delete(f"/api/datasets/yolo/{ds['id']}")
+        assert deleted.status_code == 200
+        assert all(
+            item["id"] != ds["id"]
+            for item in client.get("/api/datasets/yolo").json()["datasets"]
+        )
+
+
+def test_yolo_dataset_rejects_invalid_structures(isolated):
+    with TestClient(app) as client:
+        missing_yaml = isolated["roots"] / "no_yaml"
+        (missing_yaml / "images").mkdir(parents=True)
+        (missing_yaml / "labels").mkdir(parents=True)
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(missing_yaml), "provider": "path"},
+        )
+        assert res.status_code == 400
+        assert "data.yaml" in res.json()["detail"]
+
+        missing_labels = isolated["roots"] / "no_labels"
+        (missing_labels / "images").mkdir(parents=True)
+        Image.new("RGB", (32, 32)).save(missing_labels / "images" / "a.png")
+        (missing_labels / "data.yaml").write_text(
+            "names:\n  - old\n", encoding="utf-8"
+        )
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(missing_labels), "provider": "path"},
+        )
+        assert res.status_code == 400
+        assert "structure" in res.json()["detail"].lower()
+
+        empty_labels = isolated["roots"] / "empty_labels"
+        (empty_labels / "images").mkdir(parents=True)
+        (empty_labels / "labels").mkdir(parents=True)
+        Image.new("RGB", (32, 32)).save(empty_labels / "images" / "a.png")
+        (empty_labels / "labels" / "a.txt").write_text("", encoding="utf-8")
+        (empty_labels / "data.yaml").write_text(
+            "names:\n  - old\n", encoding="utf-8"
+        )
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(empty_labels), "provider": "path"},
+        )
+        assert res.status_code == 400
+        assert "label" in res.json()["detail"].lower()
+
+
+
+def test_yolo_dataset_images_split_layout_is_discovered(isolated):
+    root = isolated["roots"] / "images_split"
+    images = root / "images" / "train"
+    labels = root / "labels" / "train"
+    images.mkdir(parents=True)
+    labels.mkdir(parents=True)
+    Image.new("RGB", (32, 32)).save(images / "sample.JPG")
+    (labels / "sample.txt").write_text("0 0.5 0.5 0.5 0.5\n", encoding="utf-8")
+    (root / "data.yaml").write_text(
+        "path: .\ntrain: images/train\nnames:\n  - defect\n", encoding="utf-8"
+    )
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(root), "provider": "path"},
+        )
+        assert res.status_code == 200, res.text
+        ds = res.json()["dataset"]
+        assert ds["eligible_images"] == 1
+        assert [s["name"] for s in ds["splits"]] == ["train"]
+
+
+def test_yolo_dataset_archive_security_rejections_and_cleanup(isolated, monkeypatch):
+    with TestClient(app) as client:
+        # Symlink member inside a ZIP archive.
+        symlink_buf = io.BytesIO()
+        with zipfile.ZipFile(symlink_buf, "w") as zf:
+            info = zipfile.ZipInfo("dataset/link")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(info, "data.yaml")
+        res = client.post(
+            "/api/datasets/yolo/upload",
+            files={
+                "file": (
+                    "symlink.zip",
+                    symlink_buf.getvalue(),
+                    "application/zip",
+                )
+            },
+        )
+        assert res.status_code == 400
+        assert "symlink" in res.json()["detail"].lower()
+
+        # Symlink member inside a TAR archive.
+        tar_buf = io.BytesIO()
+        with tarfile.open(fileobj=tar_buf, mode="w") as tf:
+            info = tarfile.TarInfo("dataset/link")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/etc/passwd"
+            tf.addfile(info)
+        res = client.post(
+            "/api/datasets/yolo/upload",
+            files={
+                "file": ("symlink.tar", tar_buf.getvalue(), "application/x-tar")
+            },
+        )
+        assert res.status_code == 400
+        assert "link" in res.json()["detail"].lower()
+
+        # Extracted size limit.
+        original_extract_bytes = config.MAX_YOLO_EXTRACTED_BYTES
+        monkeypatch.setattr(config, "MAX_YOLO_EXTRACTED_BYTES", 64)
+        res = client.post(
+            "/api/datasets/yolo/upload",
+            files={"file": ("big.zip", _yaml_archive_bytes(), "application/zip")},
+        )
+        assert res.status_code == 400
+        assert "exceed" in res.json()["detail"].lower()
+        monkeypatch.setattr(
+            config, "MAX_YOLO_EXTRACTED_BYTES", original_extract_bytes
+        )
+
+        # Entry count limit.
+        original_entries = config.MAX_YOLO_ARCHIVE_ENTRIES
+        monkeypatch.setattr(config, "MAX_YOLO_ARCHIVE_ENTRIES", 1)
+        res = client.post(
+            "/api/datasets/yolo/upload",
+            files={"file": ("entries.zip", _yaml_archive_bytes(), "application/zip")},
+        )
+        assert res.status_code == 400
+        assert "too many entries" in res.json()["detail"].lower()
+        monkeypatch.setattr(
+            config, "MAX_YOLO_ARCHIVE_ENTRIES", original_entries
+        )
+
+        # SSRF guard rejects private/loopback URLs.
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={
+                "source": "http://127.0.0.1:9/dataset.zip",
+                "provider": "url",
+            },
+        )
+        assert res.status_code == 400
+        assert "local/private" in res.json()["detail"].lower()
+
+        # Nothing was registered and temp extraction was cleaned up.
+        assert client.get("/api/datasets/yolo").json()["datasets"] == []
+        dataset_dir = isolated["tmp"] / "web_data" / "yolo_datasets"
+        assert not dataset_dir.exists() or not any(dataset_dir.iterdir())
+        tmp_dir = isolated["tmp"] / "web_data" / "import_tmp"
+        assert not tmp_dir.exists() or not any(tmp_dir.iterdir())
+
+
+def test_yolo_dataset_rejects_invalid_names_and_ambiguous_roots(isolated):
+    bad_names = isolated["roots"] / "bad_names"
+    (bad_names / "images").mkdir(parents=True)
+    (bad_names / "labels").mkdir(parents=True)
+    Image.new("RGB", (32, 32)).save(bad_names / "images" / "a.png")
+    (bad_names / "labels" / "a.txt").write_text("0 0.5 0.5 0.5 0.5\n")
+    (bad_names / "data.yaml").write_text("path: .\nnames: []\n")
+
+    ambiguous = isolated["roots"] / "ambiguous"
+    for name in ("one", "two"):
+        folder = ambiguous / name
+        _make_yolo_flat_dataset(folder)
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(bad_names), "provider": "path"},
+        )
+        assert res.status_code == 400
+        assert "names" in res.json()["detail"].lower()
+
+        res = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(ambiguous), "provider": "path"},
+        )
+        assert res.status_code == 400
+        assert "multiple" in res.json()["detail"].lower()
+
+
+def test_yolo_dataset_revalidates_before_run_and_detects_source_changes(isolated):
+    from api.services import yolo_dataset
+
+    dataset = isolated["roots"] / "revalidate"
+    images, labels, _yaml_path, _original = _make_yolo_flat_dataset(dataset)
+
+    with TestClient(app) as client:
+        imported = client.post(
+            "/api/datasets/yolo/import",
+            json={"source": str(dataset), "provider": "path"},
+        )
+        assert imported.status_code == 200
+        dataset_id = imported.json()["dataset"]["id"]
+        assert (
+            client.post(f"/api/datasets/yolo/{dataset_id}/validate").status_code
+            == 200
+        )
+
+        # Empty every label source after registration.
+        for path in labels.glob("*.txt"):
+            path.write_text("", encoding="utf-8")
+
+        validate = client.post(f"/api/datasets/yolo/{dataset_id}/validate")
+        assert validate.status_code == 400
+        assert "label" in validate.json()["detail"].lower()
+
+        started = client.post(
+            "/api/batch/runs/reclass",
+            json={"dataset_id": dataset_id, "split": "all"},
+        )
+        assert started.status_code == 400
+        assert "label" in started.json()["detail"].lower()
+        assert batch_service._JOBS == {}
+
+        # Re-registering the same path updates the existing managed record id.
+        for path in labels.glob("*.txt"):
+            if path.name == "a.txt":
+                path.write_text("0 0.5 0.5 0.5 0.5\n", encoding="utf-8")
+        again = yolo_dataset.import_yolo_source(
+            str(dataset), source_type="path", provider="path"
+        )
+        assert again["id"] == dataset_id
+        assert again["eligible_images"] == 1

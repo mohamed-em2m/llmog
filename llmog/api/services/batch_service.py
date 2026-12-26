@@ -53,6 +53,7 @@ def _read_json(path: Path, default: Any) -> Any:
 class BatchJob:
     id: str
     request: Dict[str, Any]
+    task: str = "free_annotation"
     status: str = "queued"
     batch_id: str = ""
     message: str = "Queued."
@@ -62,6 +63,9 @@ class BatchJob:
     running: int = 0
     stems: List[str] = field(default_factory=list)
     images: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    stats: Dict[str, Any] = field(default_factory=dict)
+    class_map: Dict[str, int] = field(default_factory=dict)
+    files: List[str] = field(default_factory=list)
     zip_path: Optional[str] = None
     logs: str = ""
     error: Optional[str] = None
@@ -81,10 +85,11 @@ class BatchJob:
             return {
                 "id": self.id,
                 "batch_id": self.batch_id,
+                "task": self.task,
                 "status": self.status,
                 "message": self.message,
                 "total": self.total,
-                "planned": len(self.image_paths),
+                "planned": len(self.image_paths) or self.total,
                 "label": self.label,
                 "done": self.done,
                 "failed": self.failed,
@@ -93,7 +98,16 @@ class BatchJob:
                 "images": [
                     {"stem": stem, **self.images.get(stem, {})} for stem in self.stems
                 ],
+                "stats": dict(self.stats),
+                "class_map": dict(self.class_map),
+                "files": list(self.files[:500]),
+                "files_count": len(self.files),
                 "zip_available": bool(self.zip_path),
+                "zip_filename": (
+                    f"labels_{self.id}.zip"
+                    if self.task == "reclassification"
+                    else f"batch_{self.id}.zip"
+                ),
                 "logs": self.logs[-8000:],
                 "error": self.error,
                 "started_at": self.started_at,
@@ -172,6 +186,43 @@ class BatchJob:
                         f"(score {payload.get('score')}/10)"
                     )
                 self._recount()
+            elif kind == "reclass_started":
+                self.status = "running"
+                self.total = int(payload.get("total") or 0)
+                stems = payload.get("stems")
+                if isinstance(stems, list):
+                    self.stems = [str(stem) for stem in stems]
+                    for stem in self.stems:
+                        self._touch_image(stem)
+                if payload.get("message"):
+                    self.message = str(payload["message"])
+            elif kind == "reclass_progress":
+                if payload.get("total") is not None:
+                    self.total = int(payload["total"])
+                if payload.get("done") is not None:
+                    self.done = int(payload["done"])
+                if payload.get("failed") is not None:
+                    self.failed = int(payload["failed"])
+                if payload.get("running") is not None:
+                    self.running = int(payload["running"])
+                if payload.get("message"):
+                    self.message = str(payload["message"])
+                if isinstance(payload.get("stats"), dict):
+                    self.stats = dict(payload["stats"])
+                if isinstance(payload.get("class_map"), dict):
+                    self.class_map = {
+                        str(k): int(v) for k, v in payload["class_map"].items()
+                    }
+                stem = payload.get("stem")
+                if stem:
+                    info = self._touch_image(str(stem))
+                    info["state"] = payload.get("state") or info.get("state")
+                    if payload.get("error"):
+                        info["detail"] = str(payload["error"])[:200]
+                if payload.get("file") and payload["file"] not in self.files:
+                    self.files.append(str(payload["file"]))
+                if payload.get("logs") is not None:
+                    self.logs = str(payload["logs"])[-8000:]
             elif kind == "terminal":
                 status = payload.get("status", "done")
                 self.status = (
@@ -187,6 +238,18 @@ class BatchJob:
                     self.done = int(payload["done"])
                 if payload.get("failed") is not None:
                     self.failed = int(payload["failed"])
+                if payload.get("total") is not None:
+                    self.total = int(payload["total"])
+                if isinstance(payload.get("stats"), dict):
+                    self.stats = dict(payload["stats"])
+                if isinstance(payload.get("class_map"), dict):
+                    self.class_map = {
+                        str(k): int(v) for k, v in payload["class_map"].items()
+                    }
+                if isinstance(payload.get("files"), list):
+                    self.files = [str(name) for name in payload["files"]]
+                if payload.get("logs") is not None:
+                    self.logs = str(payload["logs"])[-8000:]
         self.broadcast()
 
     def _recount(self) -> None:
@@ -272,35 +335,41 @@ def _runner_args(
 
 
 def _run_job(job: BatchJob, image_paths: List[str]) -> None:
-    from interface.batch.runner import run_batch_detection_gui
     from interface.state import state as app_state
 
     try:
-        gen = run_batch_detection_gui(
-            **_runner_args(
-                image_paths,
-                job.request,
-                job.request.get("_endpoint", {}),
-                job.on_event,
+        if job.task == "reclassification":
+            from .reclass_service import run_reclass_job
+
+            run_reclass_job(job)
+        else:
+            from interface.batch.runner import run_batch_detection_gui
+
+            gen = run_batch_detection_gui(
+                **_runner_args(
+                    image_paths,
+                    job.request,
+                    job.request.get("_endpoint", {}),
+                    job.on_event,
+                )
             )
-        )
-        for value in gen:
-            # value = (status, progress, zip, batch_id, dropdown, logs, table,
-            #          hero_src, hero_viewer, hero_info)
-            try:
-                zip_path = value[2]
-                batch_id = value[3]
-                logs = value[5] if len(value) > 5 else ""
-            except Exception:
-                zip_path, batch_id, logs = None, "", ""
-            with job.lock:
-                if batch_id:
-                    job.batch_id = str(batch_id)
-                if zip_path:
-                    job.zip_path = str(zip_path)
-                if logs:
-                    job.logs = str(logs)
-            job.broadcast()
+            for value in gen:
+                # value = (status, progress, zip, batch_id, dropdown, logs, table,
+                #          hero_src, hero_viewer, hero_info)
+                try:
+                    zip_path = value[2]
+                    batch_id = value[3]
+                    logs = value[5] if len(value) > 5 else ""
+                except Exception:
+                    zip_path, batch_id, logs = None, "", ""
+                with job.lock:
+                    if batch_id:
+                        job.batch_id = str(batch_id)
+                    if zip_path:
+                        job.zip_path = str(zip_path)
+                    if logs:
+                        job.logs = str(logs)
+                job.broadcast()
         if job.status in ("queued", "running"):
             with job.lock:
                 if job.cancelled or app_state.pipeline_cancel_event.is_set():
@@ -389,6 +458,36 @@ def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
     return job
 
 
+def start_reclass_batch(request: Dict[str, Any]) -> BatchJob:
+    """Revalidate a managed YOLO dataset and enqueue a reclassification job."""
+    from .. import settings_store
+    from . import yolo_dataset
+
+    request_copy = dict(request)
+    resolved = yolo_dataset.resolve_reclass_dataset(
+        str(request_copy.get("dataset_id") or ""),
+        str(request_copy.get("split") or "all"),
+    )
+    request_copy["_resolved"] = resolved
+    request_copy["_endpoint"] = settings_store.endpoint_config()
+    with _JOB_LOCK:
+        job_id = uuid.uuid4().hex[:12]
+        job = BatchJob(
+            id=job_id,
+            task="reclassification",
+            request=request_copy,
+            message="Queued.",
+            label=str(request.get("label") or ""),
+        )
+        _JOBS[job_id] = job
+        _QUEUE.append(job_id)
+        waiting = len(_QUEUE)
+        if _ACTIVE_ID is not None:
+            job.message = f"Queued — waiting behind the active batch (#{waiting})."
+        _schedule_next_locked()
+    return job
+
+
 def queued_jobs() -> List[BatchJob]:
     with _JOB_LOCK:
         return [
@@ -404,6 +503,16 @@ def upload_in_use(upload_id: str) -> bool:
     for job in jobs:
         if job.status in ("queued", "running"):
             if upload_id in (job.request.get("images") or []):
+                return True
+    return False
+
+
+def dataset_in_use(dataset_id: str) -> bool:
+    with _JOB_LOCK:
+        jobs = list(_JOBS.values())
+    for job in jobs:
+        if job.status in ("queued", "running"):
+            if str(job.request.get("dataset_id") or "") == dataset_id:
                 return True
     return False
 
@@ -466,6 +575,65 @@ def cancel_batch(run_id: str) -> Dict[str, Any]:
 
 
 # ── Disk runs / details ───────────────────────────────────────────────────
+def _is_reclass_meta(meta: Dict[str, Any]) -> bool:
+    return str(meta.get("task") or "") == "reclassification"
+
+
+def _reclass_zip(folder: Path, meta: Dict[str, Any]) -> Optional[Path]:
+    raw = meta.get("zip_path")
+    if raw:
+        candidate = Path(str(raw))
+        if candidate.is_file():
+            return candidate
+    run_id = folder.name[len("run_") :] if folder.name.startswith("run_") else folder.name
+    candidate = folder.parent / f"reclass_results_{run_id}.zip"
+    return candidate if candidate.is_file() else None
+
+
+def _disk_reclass_snapshot(
+    folder: Path, meta: Dict[str, Any], *, full: bool
+) -> Dict[str, Any]:
+    run_id = folder.name[len("run_") :] if folder.name.startswith("run_") else folder.name
+    stats = meta.get("stats") if isinstance(meta.get("stats"), dict) else {}
+    class_map = meta.get("class_map") if isinstance(meta.get("class_map"), dict) else {}
+    files = meta.get("files") if isinstance(meta.get("files"), list) else []
+    zip_file = _reclass_zip(folder, meta)
+    status = str(meta.get("status") or "done")
+    total = int(meta.get("total") or stats.get("images_total") or 0)
+    done = int(meta.get("done") or stats.get("images_done") or 0)
+    failed = int(meta.get("failed") or 0)
+    snapshot: Dict[str, Any] = {
+        "id": run_id,
+        "batch_id": run_id,
+        "task": "reclassification",
+        "status": status,
+        "message": meta.get("message") or "Completed reclassification run loaded from disk.",
+        "label": meta.get("label") or "",
+        "total": total,
+        "planned": total,
+        "done": done,
+        "failed": failed,
+        "running": 0,
+        "stems": [],
+        "images": [],
+        "stats": stats,
+        "class_map": {str(k): int(v) for k, v in class_map.items()},
+        "files": files[:500],
+        "files_count": len(files),
+        "zip_available": zip_file is not None,
+        "zip_filename": f"labels_{run_id}.zip",
+        "logs": str(meta.get("logs") or ""),
+        "error": meta.get("error"),
+        "started_at": meta.get("started_at") or folder.stat().st_mtime,
+        "finished_at": meta.get("finished_at") or folder.stat().st_mtime,
+        "source": "disk",
+    }
+    if full:
+        snapshot["events"] = []
+        snapshot["meta"] = meta
+    return snapshot
+
+
 def _disk_stems(folder: Path) -> List[str]:
     return sorted(
         child.name
@@ -479,6 +647,8 @@ def _load_disk_run(run_id: str) -> Optional[Dict[str, Any]]:
     if folder is None:
         return None
     meta = _read_json(folder / "web_meta.json", {})
+    if _is_reclass_meta(meta):
+        return _disk_reclass_snapshot(folder, meta, full=True)
     stems = _disk_stems(folder)
     images: Dict[str, Dict[str, Any]] = {}
     for stem in stems:
@@ -502,6 +672,7 @@ def _load_disk_run(run_id: str) -> Optional[Dict[str, Any]]:
     return {
         "id": run_id,
         "batch_id": run_id,
+        "task": "free_annotation",
         "status": "done",
         "message": "Completed run loaded from disk.",
         "total": len(stems),
@@ -511,6 +682,7 @@ def _load_disk_run(run_id: str) -> Optional[Dict[str, Any]]:
         "stems": stems,
         "images": [{"stem": s, **images[s]} for s in stems],
         "zip_available": any(folder.parent.glob("batch_results_*.zip")),
+        "zip_filename": f"batch_{run_id}.zip",
         "logs": "",
         "error": None,
         "started_at": folder.stat().st_mtime,
@@ -551,23 +723,35 @@ def list_runs(limit: int = 40) -> List[Dict[str, Any]]:
             if run_id in seen:
                 continue
             meta = _read_json(folder / "web_meta.json", {})
-            stems = _disk_stems(folder)
-            items.append(
-                {
-                    "id": run_id,
-                    "batch_id": run_id,
-                    "status": "done",
-                    "message": meta.get("message", "Completed run loaded from disk."),
-                    "total": len(stems),
-                    "done": len(stems),
-                    "failed": 0,
-                    "running": 0,
-                    "zip_available": any(folder.parent.glob("batch_results_*.zip")),
-                    "started_at": meta.get("created_at") or folder.stat().st_mtime,
-                    "finished_at": folder.stat().st_mtime,
-                    "source": "disk",
-                }
-            )
+            if _is_reclass_meta(meta):
+                items.append(_disk_reclass_snapshot(folder, meta, full=False))
+            else:
+                stems = _disk_stems(folder)
+                items.append(
+                    {
+                        "id": run_id,
+                        "batch_id": run_id,
+                        "task": "free_annotation",
+                        "status": "done",
+                        "message": meta.get(
+                            "message", "Completed run loaded from disk."
+                        ),
+                        "label": meta.get("label") or "",
+                        "total": len(stems),
+                        "planned": len(stems),
+                        "done": len(stems),
+                        "failed": 0,
+                        "running": 0,
+                        "zip_available": any(
+                            folder.parent.glob("batch_results_*.zip")
+                        ),
+                        "zip_filename": f"batch_{run_id}.zip",
+                        "started_at": meta.get("created_at")
+                        or folder.stat().st_mtime,
+                        "finished_at": folder.stat().st_mtime,
+                        "source": "disk",
+                    }
+                )
             if len(items) >= limit:
                 break
     items.sort(
@@ -746,6 +930,9 @@ def zip_path_for(run_id: str) -> Optional[Path]:
     folder = paths.run_dir(run_id)
     if folder is None:
         return None
+    meta = _read_json(folder / "web_meta.json", {})
+    if _is_reclass_meta(meta):
+        return _reclass_zip(folder, meta)
     zips = sorted(
         folder.parent.glob("batch_results_*.zip"), key=lambda p: p.stat().st_mtime
     )

@@ -107,6 +107,45 @@ class BatchRunRequest(BaseModel):
     preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
 
 
+class YoloDatasetImportRequest(BaseModel):
+    source: str = Field(min_length=1, description="Server dataset path or archive URL")
+    source_type: Literal["auto", "path", "url"] = "auto"
+    provider: Literal["auto", "path", "url"] = "auto"
+    image_extensions: str = ".jpg,.jpeg,.png"
+
+
+class ReclassRunRequest(BaseModel):
+    dataset_id: str = Field(min_length=1, description="Validated YOLO dataset id")
+    split: str = "all"
+    label: str = ""
+    class_mode: Literal["strict", "hybrid", "free"] = "hybrid"
+    categories: str = ""
+    definitions: str = ""
+    init_class_map: bool = True
+    conf_threshold: int = Field(default=2, ge=1, le=5)
+    max_workers: int = Field(default=1, ge=1, le=64)
+    height: int = Field(default=1024, gt=0)
+    width: int = Field(default=1024, gt=0)
+    image_size: Optional[int] = Field(default=None, gt=0)
+    crop_padding_pct: float = Field(default=0.0, ge=0)
+    recls_context: Literal["crop", "full_som"] = "crop"
+    crop_resize_ratio: Optional[float] = Field(default=None, gt=0)
+    min_box_size: int = Field(default=0, ge=0)
+    small_box_action: Literal["keep", "drop"] = "keep"
+    drop_small_images: bool = True
+    drop_none: bool = True
+    none_labels: str = (
+        "none,no_detection,nodetection,no_defect,background,unknown,negative,normal"
+    )
+    num_samples: Optional[int] = Field(default=None, ge=1)
+    shuffle: bool = False
+    seed: int = 42
+    start_index: Optional[int] = Field(default=None, ge=0)
+    end_index: Optional[int] = Field(default=None, ge=0)
+    max_consecutive_failures: int = Field(default=20, ge=1)
+    abort_on_server_down: bool = True
+
+
 class DatasetImportRequest(BaseModel):
     source: str = Field(min_length=1, description="Path, URL or dataset identifier")
     source_type: Literal["auto", "path", "url"] = "auto"
