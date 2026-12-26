@@ -422,20 +422,41 @@ def _schedule_next_locked() -> None:
         return
 
 
-def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
-    from .. import settings_store
+def _resolve_batch_paths(
+    request: Dict[str, Any], image_ids: List[str]
+) -> List[str]:
+    folder_path = str(request.get("folder_path") or "").strip()
+    dataset_id = str(request.get("dataset_id") or "").strip()
+    if image_ids and (folder_path or dataset_id):
+        raise ValueError("Provide either images, folder_path or dataset_id, not both.")
+    resolved: List[str] = []
+    if folder_path:
+        from . import image_dataset
 
+        return list(image_dataset.resolve_image_folder(folder_path)["images"])
+    if dataset_id:
+        from . import image_dataset
+
+        ids = list(image_dataset.resolve_image_dataset(dataset_id)["image_ids"])
+        image_ids = ids
     if not image_ids:
-        raise ValueError("Select at least one image.")
+        raise ValueError("Select an image folder or dataset to run.")
     if len(image_ids) > config.MAX_BATCH_IMAGES:
         raise ValueError(f"Too many images (max {config.MAX_BATCH_IMAGES}).")
-
-    resolved: List[str] = []
     for upload_id in image_ids:
         path = paths.resolve_upload(upload_id)
         if path is None:
             raise ValueError(f"Upload '{upload_id}' was not found.")
         resolved.append(str(path))
+    if len(resolved) > config.MAX_BATCH_IMAGES:
+        raise ValueError(f"Too many images (max {config.MAX_BATCH_IMAGES}).")
+    return resolved
+
+
+def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
+    from .. import settings_store
+
+    resolved = _resolve_batch_paths(request, image_ids)
 
     endpoint_snapshot = settings_store.endpoint_config()
     with _JOB_LOCK:
@@ -459,15 +480,27 @@ def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
 
 
 def start_reclass_batch(request: Dict[str, Any]) -> BatchJob:
-    """Revalidate a managed YOLO dataset and enqueue a reclassification job."""
+    """Revalidate a YOLO dataset/folder and enqueue a reclassification job."""
     from .. import settings_store
     from . import yolo_dataset
 
     request_copy = dict(request)
-    resolved = yolo_dataset.resolve_reclass_dataset(
-        str(request_copy.get("dataset_id") or ""),
-        str(request_copy.get("split") or "all"),
-    )
+    dataset_id = str(request_copy.get("dataset_id") or "").strip()
+    folder_path = str(request_copy.get("folder_path") or "").strip()
+    if dataset_id and folder_path:
+        raise ValueError("Choose either a dataset or a folder, not both.")
+    if not dataset_id and not folder_path:
+        raise ValueError("Choose a YOLO dataset or a server dataset folder.")
+    if folder_path:
+        resolved = yolo_dataset.resolve_reclass_folder(
+            folder_path,
+            str(request_copy.get("split") or "all"),
+        )
+    else:
+        resolved = yolo_dataset.resolve_reclass_dataset(
+            dataset_id,
+            str(request_copy.get("split") or "all"),
+        )
     request_copy["_resolved"] = resolved
     request_copy["_endpoint"] = settings_store.endpoint_config()
     with _JOB_LOCK:

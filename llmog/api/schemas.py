@@ -91,6 +91,8 @@ class PreprocessingOptions(BaseModel):
 # ── Batch ─────────────────────────────────────────────────────────────────
 class BatchRunRequest(BaseModel):
     images: List[str] = Field(default_factory=list, description="Upload IDs")
+    dataset_id: Optional[str] = Field(default=None, description="Managed image dataset id")
+    folder_path: Optional[str] = Field(default=None, description="Server image folder path")
     label: str = ""
     categories: str = ""
     category_definitions: str = ""
@@ -107,6 +109,12 @@ class BatchRunRequest(BaseModel):
     preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
 
 
+class FolderValidateRequest(BaseModel):
+    task: Literal["free_annotation", "reclassification"]
+    path: str = Field(min_length=1, description="Server folder path")
+    image_extensions: str = ".jpg,.jpeg,.png"
+
+
 class YoloDatasetImportRequest(BaseModel):
     source: str = Field(min_length=1, description="Server dataset path or archive URL")
     source_type: Literal["auto", "path", "url"] = "auto"
@@ -115,7 +123,12 @@ class YoloDatasetImportRequest(BaseModel):
 
 
 class ReclassRunRequest(BaseModel):
-    dataset_id: str = Field(min_length=1, description="Validated YOLO dataset id")
+    dataset_id: Optional[str] = Field(
+        default=None, description="Validated YOLO dataset id"
+    )
+    folder_path: Optional[str] = Field(
+        default=None, description="Server YOLO dataset folder path"
+    )
     split: str = "all"
     label: str = ""
     class_mode: Literal["strict", "hybrid", "free"] = "hybrid"

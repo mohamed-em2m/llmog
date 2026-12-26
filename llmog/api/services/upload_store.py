@@ -189,3 +189,21 @@ def existing_hashes() -> set[str]:
         if digest:
             hashes.add(str(digest))
     return hashes
+
+
+def items_by_hash() -> dict[str, dict[str, Any]]:
+    """Map stored content hashes to their upload items."""
+    mapping: dict[str, dict[str, Any]] = {}
+    if not config.UPLOAD_DIR.is_dir():
+        return mapping
+    for folder in sorted(config.UPLOAD_DIR.iterdir(), key=lambda item: item.name):
+        if not folder.is_dir():
+            continue
+        meta = paths.read_upload_meta(folder)
+        digest = meta.get("sha256")
+        if not digest:
+            continue
+        item = item_for_folder(folder)
+        if item is not None:
+            mapping[str(digest)] = item
+    return mapping

@@ -125,6 +125,7 @@ def _read_meta(dataset_id: str) -> Optional[Dict[str, Any]]:
 def _public(record: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": record["id"],
+        "kind": "yolo",
         "name": record.get("name") or record["id"],
         "source_type": record.get("source_type") or "path",
         "source": record.get("source") or "",
@@ -854,13 +855,14 @@ def delete_yolo_dataset(dataset_id: str) -> None:
     shutil.rmtree(_datasets_dir() / dataset_id, ignore_errors=False)
 
 
-def resolve_reclass_dataset(
+def _resolve_descriptor(
+    descriptor: Dict[str, Any],
+    *,
     dataset_id: str,
-    split: str = "all",
-    image_extensions: Optional[str] = None,
+    dataset_name: str,
+    source_type: str,
+    split: str,
 ) -> Dict[str, Any]:
-    """Revalidate a managed dataset and resolve the splits selected for a run."""
-    record, descriptor = _load_and_validate(dataset_id, image_extensions)
     splits = list(descriptor["splits"])
     requested = (split or "all").strip()
     if requested and requested.lower() != "all":
@@ -873,9 +875,9 @@ def resolve_reclass_dataset(
     else:
         selected = splits
     return {
-        "dataset_id": record["id"],
-        "dataset_name": record.get("name") or record["id"],
-        "source_type": record.get("source_type") or "path",
+        "dataset_id": dataset_id,
+        "dataset_name": dataset_name,
+        "source_type": source_type,
         "root_path": descriptor["_root"],
         "yaml_path": descriptor["yaml_path"],
         "image_extensions": descriptor["image_extensions"],
@@ -886,3 +888,37 @@ def resolve_reclass_dataset(
         "total_boxes": sum(item["total_boxes"] for item in selected),
         "total_label_files": sum(item["total_label_files"] for item in selected),
     }
+
+
+def resolve_reclass_dataset(
+    dataset_id: str,
+    split: str = "all",
+    image_extensions: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Revalidate a managed dataset and resolve the splits selected for a run."""
+    record, descriptor = _load_and_validate(dataset_id, image_extensions)
+    return _resolve_descriptor(
+        descriptor,
+        dataset_id=record["id"],
+        dataset_name=record.get("name") or record["id"],
+        source_type=record.get("source_type") or "path",
+        split=split,
+    )
+
+
+def resolve_reclass_folder(
+    folder_path: str,
+    split: str = "all",
+    image_extensions: Any = DEFAULT_IMAGE_EXTENSIONS,
+) -> Dict[str, Any]:
+    """Validate a transient server YOLO folder without registering it."""
+    root = paths.resolve_allowed_path(folder_path, expect="dir")
+    exts_text = _extensions_text(image_extensions)
+    descriptor = inspect_yolo_dataset_root(root, exts_text)
+    return _resolve_descriptor(
+        descriptor,
+        dataset_id="",
+        dataset_name=Path(descriptor["_root"]).name or "dataset",
+        source_type="path",
+        split=split,
+    )

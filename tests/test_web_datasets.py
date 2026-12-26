@@ -184,6 +184,258 @@ def test_import_archive_upload_multipart(isolated):
         assert data["items"][0]["name"] == "one.jpg"
 
 
+def test_image_folder_validation_and_managed_dataset_lifecycle(isolated):
+    root = isolated["roots"] / "images"
+    (root / "nested").mkdir(parents=True)
+    (root / "a.png").write_bytes(_png_bytes())
+    (root / "nested" / "b.jpg").write_bytes(_jpeg_bytes())
+    (root / "broken.png").write_bytes(b"not an image")
+
+    with TestClient(app) as client:
+        validated = client.post(
+            "/api/datasets/folder/validate",
+            json={"task": "free_annotation", "path": str(root)},
+        )
+        assert validated.status_code == 200
+        source = validated.json()["source"]
+        assert source["task"] == "free_annotation"
+        assert source["eligible_images"] == 2
+        assert source["skipped_invalid"] == 1
+        assert source["name"] == "images"
+
+        empty = isolated["roots"] / "empty"
+        empty.mkdir()
+        assert (
+            client.post(
+                "/api/datasets/folder/validate",
+                json={"task": "free_annotation", "path": str(empty)},
+            ).status_code
+            == 400
+        )
+        outside = isolated["tmp"] / "outside-images"
+        outside.mkdir()
+        res = client.post(
+            "/api/datasets/folder/validate",
+            json={"task": "free_annotation", "path": str(outside)},
+        )
+        assert res.status_code == 400
+        assert "outside" in res.json()["detail"].lower()
+
+        imported = client.post(
+            "/api/datasets/images/import",
+            json={"source": str(root), "source_type": "path", "provider": "path"},
+        )
+        assert imported.status_code == 200, imported.text
+        dataset = imported.json()["dataset"]
+        assert dataset["kind"] == "images"
+        assert dataset["eligible_images"] == 2
+        assert dataset["source_type"] == "path"
+        first_uploads = client.get("/api/uploads").json()["items"]
+        assert len(first_uploads) == 2
+        upload_id = first_uploads[0]["id"]
+
+        # Re-importing the same folder reuses existing storage instead of
+        # duplicating images, while still yielding a valid dataset.
+        again = client.post(
+            "/api/datasets/images/import",
+            json={"source": str(root), "source_type": "path", "provider": "path"},
+        )
+        assert again.status_code == 200
+        second = again.json()["dataset"]
+        assert second["kind"] == "images"
+        assert second["eligible_images"] == 2
+        assert len(client.get("/api/uploads").json()["items"]) == 2
+
+        listed = client.get("/api/datasets/images").json()["datasets"]
+        assert {item["id"] for item in listed} == {dataset["id"], second["id"]}
+        assert all(item["kind"] == "images" for item in listed)
+        fetched = client.get(f"/api/datasets/images/{dataset['id']}")
+        assert fetched.status_code == 200
+        assert fetched.json()["dataset"]["kind"] == "images"
+        revalidated = client.post(f"/api/datasets/images/{dataset['id']}/validate")
+        assert revalidated.status_code == 200
+        assert revalidated.json()["dataset"]["eligible_images"] == 2
+
+        archive = _zip_bytes({"z.jpg": _png_bytes((12, 34, 56))})
+        uploaded = client.post(
+            "/api/datasets/images/upload",
+            files={"file": ("pics.zip", archive, "application/zip")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        assert uploaded.json()["dataset"]["kind"] == "images"
+        assert uploaded.json()["dataset"]["eligible_images"] == 1
+
+        # Storage used by a saved image dataset cannot be deleted underneath it.
+        blocked = client.delete(f"/api/uploads/{upload_id}")
+        assert blocked.status_code == 409
+        deleted = client.delete(f"/api/datasets/images/{dataset['id']}")
+        assert deleted.status_code == 200
+        assert deleted.json()["ok"] is True
+        remaining_ids = {
+            item["id"] for item in client.get("/api/datasets/images").json()["datasets"]
+        }
+        assert dataset["id"] not in remaining_ids
+        assert second["id"] in remaining_ids
+
+
+def test_folder_and_managed_dataset_start_free_annotation_runs(
+    isolated, monkeypatch
+):
+    import interface.batch.runner as runner_module
+
+    seen_paths = []
+
+    def fake_runner(**kwargs):
+        callback = kwargs["event_callback"]
+        seen_paths.append(list(kwargs["image_files"]))
+        callback(
+            "started",
+            {
+                "batch_id": "b",
+                "total": len(kwargs["image_files"]),
+                "stems": [Path(p).stem for p in kwargs["image_files"]],
+            },
+        )
+        yield (None, None, None, "b", None, "log", None, None, None, None)
+        callback("terminal", {"status": "done", "message": "done"})
+
+    monkeypatch.setattr(runner_module, "run_batch_detection_gui", fake_runner)
+    monkeypatch.setattr(settings_store, "endpoint_config", dict)
+
+    root = isolated["roots"] / "run-images"
+    root.mkdir()
+    (root / "a.png").write_bytes(_png_bytes())
+    (root / "b.jpg").write_bytes(_jpeg_bytes())
+
+    with TestClient(app) as client:
+        started_folder = client.post(
+            "/api/batch/runs",
+            json={"folder_path": str(root), "categories": "crack"},
+        )
+        assert started_folder.status_code == 200, started_folder.text
+        run = started_folder.json()["run"]
+        assert run["planned"] == 2
+        _wait_for(lambda: batch_service.get_job(run["id"]).status == "done")
+        assert len(seen_paths[0]) == 2
+        assert {Path(p).name for p in seen_paths[0]} == {"a.png", "b.jpg"}
+
+        imported = client.post(
+            "/api/datasets/images/import",
+            json={"source": str(root), "source_type": "path", "provider": "path"},
+        ).json()["dataset"]
+        started_dataset = client.post(
+            "/api/batch/runs",
+            json={"dataset_id": imported["id"], "categories": "crack"},
+        )
+        assert started_dataset.status_code == 200, started_dataset.text
+        run2 = started_dataset.json()["run"]
+        assert run2["planned"] == 2
+        _wait_for(lambda: batch_service.get_job(run2["id"]).status == "done")
+        assert len(seen_paths[1]) == 2
+
+        mixed = client.post(
+            "/api/batch/runs",
+            json={
+                "images": ["anything"],
+                "folder_path": str(root),
+                "categories": "crack",
+            },
+        )
+        assert mixed.status_code == 400
+        invalid = client.post(
+            "/api/batch/runs",
+            json={"folder_path": str(root / "missing"), "categories": "crack"},
+        )
+        assert invalid.status_code == 400
+
+
+def test_reclass_folder_validation_and_transient_folder_run(
+    isolated, monkeypatch
+):
+    import auto_annotation.single_image as single_image
+    from api.services import reclass_service
+
+    runs_dir = isolated["tmp"] / "runs"
+    runs_dir.mkdir()
+    monkeypatch.setattr(config, "RUNS_DIR", runs_dir)
+    monkeypatch.setattr(
+        reclass_service,
+        "_build_client",
+        lambda endpoint, workers: (object(), "fake-model", 1),
+    )
+    monkeypatch.setattr(
+        single_image,
+        "detect_defect",
+        lambda *args, **kwargs: {"class": "crack", "confidence": 4},
+    )
+
+    dataset = isolated["roots"] / "folder-dataset"
+    images, labels, yaml_path, original_yaml = _make_yolo_flat_dataset(dataset)
+    original_labels = (labels / "a.txt").read_text(encoding="utf-8")
+
+    with TestClient(app) as client:
+        validated = client.post(
+            "/api/datasets/folder/validate",
+            json={"task": "reclassification", "path": str(dataset)},
+        )
+        assert validated.status_code == 200, validated.text
+        source = validated.json()["source"]
+        assert source["task"] == "reclassification"
+        assert source["eligible_images"] == 2
+        assert source["total_boxes"] == 2
+        assert source["splits"][0]["name"] == "default"
+        assert source["yaml_path"].endswith("data.yaml")
+
+        invalid = isolated["roots"] / "not-yolo"
+        invalid.mkdir()
+        (invalid / "a.png").write_bytes(_png_bytes())
+        rejected = client.post(
+            "/api/datasets/folder/validate",
+            json={"task": "reclassification", "path": str(invalid)},
+        )
+        assert rejected.status_code == 400
+        assert "data.yaml" in rejected.json()["detail"]
+
+        started = client.post(
+            "/api/batch/runs/reclass",
+            json={
+                "folder_path": str(dataset),
+                "split": "all",
+                "class_mode": "hybrid",
+                "definitions": "- crack: surface crack",
+                "conf_threshold": 2,
+                "max_workers": 1,
+            },
+        )
+        assert started.status_code == 200, started.text
+        run = started.json()["run"]
+        assert run["task"] == "reclassification"
+        assert run["label"] == ""
+        job = _wait_for_done(run["id"])
+        assert job.status == "done", f"{job.message}\n{job.logs}"
+        assert job.files == ["a.txt", "b.txt"]
+        assert job.zip_path and Path(job.zip_path).is_file()
+        summary = client.get(f"/api/batch/runs/{run['id']}").json()
+        assert summary["files"] == ["a.txt", "b.txt"]
+        assert summary["files_count"] == 2
+        # Source files remain untouched.
+        assert (labels / "a.txt").read_text(encoding="utf-8") == original_labels
+        assert yaml_path.read_text(encoding="utf-8") == original_yaml
+
+        bad_split = client.post(
+            "/api/batch/runs/reclass",
+            json={"folder_path": str(dataset), "split": "missing"},
+        )
+        assert bad_split.status_code == 400
+        both = client.post(
+            "/api/batch/runs/reclass",
+            json={"dataset_id": "x", "folder_path": str(dataset)},
+        )
+        assert both.status_code == 400
+        neither = client.post("/api/batch/runs/reclass", json={})
+        assert neither.status_code == 400
+
+
 def test_import_url_direct_image_manifest_and_private_guard(isolated, monkeypatch):
     sources = {
         "https://example.test/a.png": _png_bytes(),

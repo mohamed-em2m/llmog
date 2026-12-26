@@ -255,8 +255,11 @@ export interface YoloDatasetSplit {
   total_boxes: number;
 }
 
-export interface YoloDataset {
+export type DatasetKind = "images" | "yolo";
+
+export interface ManagedDataset {
   id: string;
+  kind: DatasetKind;
   name: string;
   source_type: "path" | "url" | "archive" | string;
   source: string;
@@ -270,6 +273,23 @@ export interface YoloDataset {
   total_label_files: number;
   classes: string[];
   splits: YoloDatasetSplit[];
+}
+
+export type YoloDataset = ManagedDataset;
+
+export interface FolderSourceSummary {
+  task: BatchTask;
+  path: string;
+  name: string;
+  eligible_images: number;
+  total_boxes: number;
+  total_label_files: number;
+  classes: string[];
+  splits: YoloDatasetSplit[];
+  yaml_path?: string;
+  image_extensions?: string;
+  skipped_invalid?: number;
+  skipped_symlink?: number;
 }
 
 export interface YoloDatasetImportPayload {
@@ -307,7 +327,8 @@ export interface ReclassSettings {
 }
 
 export interface ReclassRunPayload extends ReclassSettings {
-  dataset_id: string;
+  dataset_id?: string;
+  folder_path?: string;
   split?: string;
   label?: string;
 }

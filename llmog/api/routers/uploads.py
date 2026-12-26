@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 
 from .. import config
-from ..services import batch_service, media, paths, upload_store
+from ..services import batch_service, image_dataset, media, paths, upload_store
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 
@@ -89,6 +89,11 @@ def delete_upload(upload_id: str) -> dict:
         raise HTTPException(
             status_code=409,
             detail="Image is used by a queued or running batch. Wait for it to finish first.",
+        )
+    if image_dataset.upload_in_use(upload_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Image belongs to a saved image dataset. Delete that dataset first.",
         )
     folder = config.UPLOAD_DIR / upload_id
     if folder.is_dir():

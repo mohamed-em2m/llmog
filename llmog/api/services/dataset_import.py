@@ -46,10 +46,22 @@ class ImportOutcome:
     total_scanned: int = 0
     truncated: bool = False
     seen_hashes: set[str] = field(default_factory=set)
+    existing_by_hash: dict[str, dict[str, Any]] = field(default_factory=dict)
+    resolved_items: list[dict[str, Any]] = field(default_factory=list)
+    _resolved_ids: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
+        if not self.existing_by_hash:
+            self.existing_by_hash = upload_store.items_by_hash()
         if not self.seen_hashes:
-            self.seen_hashes = upload_store.existing_hashes()
+            self.seen_hashes = set(self.existing_by_hash)
+
+    def _remember(self, item: dict[str, Any]) -> None:
+        item_id = str(item.get("id") or "")
+        if not item_id or item_id in self._resolved_ids:
+            return
+        self._resolved_ids.add(item_id)
+        self.resolved_items.append(item)
 
     def add_bytes(self, data: bytes, name: str, source_info: dict[str, Any]) -> bool:
         display = upload_store.normalize_display_name(name)
@@ -58,6 +70,9 @@ class ImportOutcome:
             return False
         digest = hashlib.sha256(data).hexdigest()
         if digest in self.seen_hashes:
+            existing = self.existing_by_hash.get(digest)
+            if existing is not None:
+                self._remember(existing)
             self.skipped.append(
                 {"name": display, "reason": "Duplicate of an existing/imported image."}
             )
@@ -68,12 +83,15 @@ class ImportOutcome:
             self.skipped.append({"name": display, "reason": str(exc)})
             return False
         self.seen_hashes.add(digest)
+        self.existing_by_hash[digest] = item
         self.items.append(item)
+        self._remember(item)
         return True
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "items": self.items,
+            "all_items": self.resolved_items,
             "imported": len(self.items),
             "skipped": self.skipped[:100],
             "skipped_count": len(self.skipped),

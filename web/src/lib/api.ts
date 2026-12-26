@@ -3,7 +3,9 @@ import type {
   ClassifyResult,
   DatasetImportResult,
   DatasetProvider,
+  FolderSourceSummary,
   ImageDetail,
+  ManagedDataset,
   Meta,
   ReclassRunPayload,
   ServerStatus,
@@ -191,18 +193,53 @@ export async function importDatasetArchive(file: File): Promise<DatasetImportRes
   });
 }
 
+// ── Transient folder validation ──────────────────────────────────────────
+export const validateFolderSource = (body: {
+  task: "free_annotation" | "reclassification";
+  path: string;
+  image_extensions?: string;
+}) =>
+  apiPost<{ source: FolderSourceSummary }>("/api/datasets/folder/validate", body);
+
+// ── Managed image datasets (free annotation) ─────────────────────────────
+export const importImageDataset = (body: DatasetImportPayload) =>
+  apiPost<{ dataset: ManagedDataset }>("/api/datasets/images/import", body);
+
+export async function uploadImageDataset(
+  file: File,
+  maxItems?: number,
+): Promise<ManagedDataset> {
+  const form = new FormData();
+  form.append("file", file, file.name || "images.zip");
+  if (maxItems) form.append("max_items", String(maxItems));
+  const res = await api<{ dataset: ManagedDataset }>("/api/datasets/images/upload", {
+    method: "POST",
+    body: form,
+  });
+  return res.dataset;
+}
+
+export const listImageDatasets = () =>
+  apiGet<{ datasets: ManagedDataset[] }>("/api/datasets/images");
+export const validateImageDataset = (id: string) =>
+  apiPost<{ dataset: ManagedDataset }>(
+    `/api/datasets/images/${encodeURIComponent(id)}/validate`,
+  );
+export const deleteImageDataset = (id: string) =>
+  apiDelete<{ ok: boolean }>(`/api/datasets/images/${encodeURIComponent(id)}`);
+
 // ── YOLO datasets (reclassification) ──────────────────────────────────────
 export const importYoloDataset = (body: YoloDatasetImportPayload) =>
-  apiPost<{ dataset: YoloDataset }>("/api/datasets/yolo/import", body);
+  apiPost<{ dataset: ManagedDataset }>("/api/datasets/yolo/import", body);
 
 export async function uploadYoloDataset(
   file: File,
   imageExtensions = ".jpg,.jpeg,.png",
-): Promise<YoloDataset> {
+): Promise<ManagedDataset> {
   const form = new FormData();
   form.append("file", file, file.name || "dataset.zip");
   form.append("image_extensions", imageExtensions);
-  const res = await api<{ dataset: YoloDataset }>("/api/datasets/yolo/upload", {
+  const res = await api<{ dataset: ManagedDataset }>("/api/datasets/yolo/upload", {
     method: "POST",
     body: form,
   });
@@ -210,9 +247,9 @@ export async function uploadYoloDataset(
 }
 
 export const listYoloDatasets = () =>
-  apiGet<{ datasets: YoloDataset[] }>("/api/datasets/yolo");
+  apiGet<{ datasets: ManagedDataset[] }>("/api/datasets/yolo");
 export const validateYoloDataset = (id: string) =>
-  apiPost<{ dataset: YoloDataset }>(
+  apiPost<{ dataset: ManagedDataset }>(
     `/api/datasets/yolo/${encodeURIComponent(id)}/validate`,
   );
 export const deleteYoloDataset = (id: string) =>

@@ -16,38 +16,28 @@ import {
 import { useApp } from "../state/AppContext";
 import {
   cancelBatch,
-  deleteUpload,
   getImageDetail,
   getRun,
-  importDataset,
-  importDatasetArchive,
+  listImageDatasets,
   listRuns,
-  listUploads,
   listYoloDatasets,
   startBatch,
   startReclass,
   subscribeSse,
-  uploadImages,
+  validateFolderSource,
   withToken,
 } from "../lib/api";
 import type {
   BatchRun,
   BatchTask,
   CategoryStrategy,
-  DatasetImportResult,
   ImageDetail,
+  ManagedDataset,
   PipelineSettings,
   Preprocessing,
   ReclassSettings,
-  UploadItem,
-  YoloDataset,
 } from "../lib/types";
 import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
-import {
-  ImageGallery,
-  type DatasetImportInput,
-  type ImportNote,
-} from "../components/ImageGallery";
 import { PipelinePanel } from "../components/PipelinePanel";
 import { PreprocessingPanel } from "../components/PreprocessingPanel";
 import { DetectionViewer } from "../components/DetectionViewer";
@@ -56,7 +46,11 @@ import {
   ReclassSettingsPanel,
 } from "../components/ReclassSettingsPanel";
 import { ReclassResults } from "../components/ReclassResults";
-import { DatasetCard, YoloDatasetCard } from "../components/DatasetCard";
+import {
+  DataSourceCard,
+  type DataSourceMode,
+  type FolderSourceState,
+} from "../components/DataSourceCard";
 import {
   Badge,
   Button,
@@ -131,32 +125,12 @@ function OverflowMenu({
 }
 
 
-const ARCHIVE_RE = /\.(zip|tar|tgz|tar\.gz|tar\.bz2|tbz2)$/i;
-const IMAGE_RE = /\.(jpe?g|png|webp|bmp|tiff?|gif)$/i;
-
 function upsertRun(list: BatchRun[], run: BatchRun): BatchRun[] {
   const index = list.findIndex((item) => item.id === run.id);
   if (index === -1) return [{ ...run, source: run.source || "live" }, ...list];
   const next = list.slice();
   next[index] = { ...list[index], ...run };
   return next;
-}
-
-function summarizeImport(result: DatasetImportResult): string {
-  const parts = [`${result.imported} imported`];
-  if (result.skipped_count) {
-    const first = result.skipped[0];
-    parts.push(
-      `${result.skipped_count} skipped${first ? ` (${first.name}: ${first.reason})` : ""}`,
-    );
-  }
-  if (result.truncated) parts.push(`limit ${result.limit} reached`);
-  return parts.join(" · ");
-}
-
-function shortSource(source: string): string {
-  const trimmed = source.trim();
-  return trimmed.length > 64 ? `${trimmed.slice(0, 61)}…` : trimmed;
 }
 
 function andActive(run: BatchRun): boolean {
@@ -216,12 +190,6 @@ function prepSummary(prep: Preprocessing): string {
 export function BatchPage() {
   const { settings, meta, updateSettings, reloadSettings, toast } = useApp();
 
-  const [uploads, setUploads] = useState<UploadItem[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [uploading, setUploading] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importNote, setImportNote] = useState<ImportNote | null>(null);
-
   const [task, setTask] = useState<BatchTask>("free_annotation");
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [pipeline, setPipeline] = useState<PipelineSettings | null>(null);
@@ -230,8 +198,21 @@ export function BatchPage() {
   const [reclassSettings, setReclassSettings] = useState<ReclassSettings>({
     ...DEFAULT_RECLASS_SETTINGS,
   });
-  const [yoloDatasets, setYoloDatasets] = useState<YoloDataset[]>([]);
-  const [activeDataset, setActiveDataset] = useState<YoloDataset | null>(null);
+  const [imageDatasets, setImageDatasets] = useState<ManagedDataset[]>([]);
+  const [activeImageDataset, setActiveImageDataset] =
+    useState<ManagedDataset | null>(null);
+  const [yoloDatasets, setYoloDatasets] = useState<ManagedDataset[]>([]);
+  const [activeDataset, setActiveDataset] = useState<ManagedDataset | null>(null);
+  const [sourceModes, setSourceModes] = useState<Record<BatchTask, DataSourceMode>>({
+    free_annotation: "folder",
+    reclassification: "folder",
+  });
+  const [folderStates, setFolderStates] = useState<
+    Record<BatchTask, FolderSourceState>
+  >({
+    free_annotation: { path: "", summary: null, error: null, validating: false },
+    reclassification: { path: "", summary: null, error: null, validating: false },
+  });
   const [selectedSplit, setSelectedSplit] = useState<string>("all");
 
   const [run, setRun] = useState<BatchRun | null>(null);
@@ -283,17 +264,23 @@ export function BatchPage() {
   }, [settings]);
 
   useEffect(() => {
-    void listUploads()
-      .then((res) => setUploads(res.items))
+    void listImageDatasets()
+      .then((res) => {
+        setImageDatasets(res.datasets);
+        setActiveImageDataset((prev) => {
+          if (prev) {
+            return res.datasets.find((item) => item.id === prev.id) ?? prev;
+          }
+          return res.datasets[0] ?? null;
+        });
+      })
       .catch(() => undefined);
     void listYoloDatasets()
       .then((res) => {
         setYoloDatasets(res.datasets);
         setActiveDataset((prev) => {
           if (prev) {
-            return (
-              res.datasets.find((item) => item.id === prev.id) ?? prev
-            );
+            return res.datasets.find((item) => item.id === prev.id) ?? prev;
           }
           return res.datasets[0] ?? null;
         });
@@ -428,140 +415,166 @@ export function BatchPage() {
     );
   };
 
-  const addItems = useCallback((items: UploadItem[], select: boolean) => {
-    if (!items.length) return;
-    setUploads((prev) => {
-      const existing = new Set(prev.map((item) => item.id));
-      return [...items.filter((item) => !existing.has(item.id)), ...prev];
-    });
-    if (select) {
-      setSelected((prev) => {
-        const next = new Set(prev);
-        items.forEach((item) => next.add(item.id));
-        return next;
-      });
-    }
-  }, []);
-
-  const handleUpload = async (files: File[]) => {
-    if (!files.length) return;
-    setUploading(true);
-    setImportNote(null);
-    const archiveFiles = files.filter((file) => ARCHIVE_RE.test(file.name));
-    const imageFiles = files.filter(
-      (file) =>
-        !ARCHIVE_RE.test(file.name) &&
-        (file.type.startsWith("image/") || IMAGE_RE.test(file.name)),
-    );
-    const ignoredCount = files.length - archiveFiles.length - imageFiles.length;
-    const added: UploadItem[] = [];
-    const notes: string[] = [];
-    let skipped = 0;
-    let failed = 0;
-    try {
-      for (let i = 0; i < imageFiles.length; i += 8) {
-        const chunk = imageFiles.slice(i, i + 8);
-        try {
-          const items = await uploadImages(chunk);
-          added.push(...items);
-        } catch (err) {
-          failed += chunk.length;
-          notes.push(err instanceof Error ? err.message : "Image upload failed.");
-        }
-      }
-      for (const archive of archiveFiles) {
-        try {
-          const result = await importDatasetArchive(archive);
-          added.push(...result.items);
-          skipped += result.skipped_count;
-          if (result.skipped_count || result.truncated) {
-            notes.push(`${archive.name}: ${summarizeImport(result)}`);
-          }
-        } catch (err) {
-          failed += 1;
-          notes.push(
-            `${archive.name}: ${err instanceof Error ? err.message : "Import failed."}`,
-          );
-        }
-      }
-      addItems(added, true);
-      if (ignoredCount) notes.push(`${ignoredCount} non-image file(s) ignored.`);
-      if (failed) notes.push(`${failed} file(s) failed.`);
-      if (added.length) {
-        const text = `${added.length} image(s) added${skipped ? `, ${skipped} skipped` : ""}${
-          notes.length ? ` — ${notes[0]}` : ""
-        }`;
-        setImportNote({ tone: skipped || ignoredCount || failed ? "warn" : "ok", text });
-        toast(`Added ${added.length} image(s).`, skipped || failed ? "info" : "success");
-      } else {
-        const text = notes.join(" · ") || "No images were added.";
-        setImportNote({ tone: "danger", text });
-        toast(text, "error");
-      }
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    try {
-      await deleteUpload(id);
-      setUploads((prev) => prev.filter((item) => item.id !== id));
-      setSelected((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not delete image.", "error");
-    }
-  };
-
   const updateReclassSettings = (patch: Partial<ReclassSettings>) => {
     setReclassSettings((prev) => ({ ...prev, ...patch }));
   };
 
-  const handleDatasetImported = useCallback((dataset: YoloDataset) => {
-    setYoloDatasets((prev) => [
-      dataset,
-      ...prev.filter((item) => item.id !== dataset.id),
-    ]);
-    setActiveDataset(dataset);
+  const handleModeChange = (mode: DataSourceMode) => {
+    setSourceModes((prev) => ({ ...prev, [task]: mode }));
+    if (task === "reclassification") setSelectedSplit("all");
+  };
+
+  const handleFolderPathChange = (path: string) => {
+    setFolderStates((prev) => ({
+      ...prev,
+      [task]: { ...prev[task], path, summary: null, error: null },
+    }));
+    if (task === "reclassification") setSelectedSplit("all");
+  };
+
+  const validateCurrentFolder = async () => {
+    const targetTask = task;
+    const path = folderStates[targetTask].path.trim();
+    if (!path) {
+      toast("Enter a server folder path first.", "error");
+      return;
+    }
+    setFolderStates((prev) => ({
+      ...prev,
+      [targetTask]: { ...prev[targetTask], validating: true, error: null },
+    }));
+    try {
+      const res = await validateFolderSource({
+        task: targetTask,
+        path,
+        image_extensions: ".jpg,.jpeg,.png",
+      });
+      setFolderStates((prev) => ({
+        ...prev,
+        [targetTask]: {
+          ...prev[targetTask],
+          summary: res.source,
+          error: null,
+          validating: false,
+        },
+      }));
+      if (targetTask === "reclassification") setSelectedSplit("all");
+      toast(
+        targetTask === "reclassification"
+          ? `Folder validated · ${res.source.eligible_images} image(s) · ${res.source.total_boxes} box(es).`
+          : `Folder validated · ${res.source.eligible_images} image(s).`,
+        "success",
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Could not validate folder.";
+      setFolderStates((prev) => ({
+        ...prev,
+        [targetTask]: {
+          ...prev[targetTask],
+          summary: null,
+          error: message,
+          validating: false,
+        },
+      }));
+      toast(message, "error");
+    }
+  };
+
+  const handleDatasetImported = useCallback((dataset: ManagedDataset) => {
+    if (dataset.kind === "yolo") {
+      setYoloDatasets((prev) => [
+        dataset,
+        ...prev.filter((item) => item.id !== dataset.id),
+      ]);
+      setActiveDataset(dataset);
+    } else {
+      setImageDatasets((prev) => [
+        dataset,
+        ...prev.filter((item) => item.id !== dataset.id),
+      ]);
+      setActiveImageDataset(dataset);
+    }
     setSelectedSplit("all");
   }, []);
 
-  const handleDatasetValidated = useCallback((dataset: YoloDataset) => {
-    setYoloDatasets((prev) =>
-      prev.map((item) => (item.id === dataset.id ? dataset : item)),
-    );
-    setActiveDataset((prev) =>
-      prev && prev.id === dataset.id ? dataset : prev,
-    );
+  const handleDatasetValidated = useCallback((dataset: ManagedDataset) => {
+    if (dataset.kind === "yolo") {
+      setYoloDatasets((prev) =>
+        prev.map((item) => (item.id === dataset.id ? dataset : item)),
+      );
+      setActiveDataset((prev) =>
+        prev && prev.id === dataset.id ? dataset : prev,
+      );
+    } else {
+      setImageDatasets((prev) =>
+        prev.map((item) => (item.id === dataset.id ? dataset : item)),
+      );
+      setActiveImageDataset((prev) =>
+        prev && prev.id === dataset.id ? dataset : prev,
+      );
+    }
     setSelectedSplit((prev) => {
-      if (prev === "all") return prev;
+      if (prev === "all" || dataset.kind !== "yolo") return prev;
       return dataset.splits.some((split) => split.name === prev) ? prev : "all";
     });
   }, []);
 
   const handleSelectDataset = (id: string) => {
-    const next = yoloDatasets.find((item) => item.id === id) ?? null;
-    setActiveDataset(next);
-    setSelectedSplit("all");
+    if (task === "reclassification") {
+      const next = yoloDatasets.find((item) => item.id === id) ?? null;
+      setActiveDataset(next);
+      setSelectedSplit("all");
+    } else {
+      const next = imageDatasets.find((item) => item.id === id) ?? null;
+      setActiveImageDataset(next);
+    }
   };
+
+  const currentFolder = folderStates[task];
+  const currentSourceMode = sourceModes[task];
+  const currentDataset =
+    task === "reclassification" ? activeDataset : activeImageDataset;
+  const currentDatasets =
+    task === "reclassification" ? yoloDatasets : imageDatasets;
+  const currentSourceSummary =
+    currentSourceMode === "folder" ? currentFolder.summary : currentDataset;
+  const selectedSplitStat =
+    currentSourceSummary && task === "reclassification" && selectedSplit !== "all"
+      ? currentSourceSummary.splits.find((item) => item.name === selectedSplit) ??
+        null
+      : null;
+  const selectedSourceImages = selectedSplitStat
+    ? selectedSplitStat.eligible_images
+    : currentSourceSummary?.eligible_images ?? 0;
+  const selectedSourceBoxes = selectedSplitStat
+    ? selectedSplitStat.total_boxes
+    : currentSourceSummary?.total_boxes ?? 0;
 
   const startReclassRun = async () => {
     if (!meta || starting) return;
-    if (!activeDataset) {
+    const folder = folderStates.reclassification;
+    const useFolder = sourceModes.reclassification === "folder";
+    if (useFolder && !folder.summary) {
+      toast("Validate a server YOLO folder first.", "error");
+      return;
+    }
+    if (!useFolder && !activeDataset) {
       toast("Import and validate a YOLO dataset first.", "error");
       return;
     }
     setStarting(true);
     try {
+      const source = useFolder
+        ? { folder_path: folder.path.trim() }
+        : { dataset_id: activeDataset?.id };
       const res = await startReclass({
         ...reclassSettings,
-        dataset_id: activeDataset.id,
+        ...source,
         split: selectedSplit,
-        label: `Reclassification · ${activeDataset.name}`,
+        label: useFolder
+          ? `Folder · ${folder.summary?.name || "YOLO folder"}`
+          : `Dataset · ${activeDataset?.name || "YOLO dataset"}`,
       });
       followLiveRef.current = true;
       setHistory((prev) => upsertRun(prev, res.run));
@@ -577,12 +590,11 @@ export function BatchPage() {
     }
   };
 
-  const enqueueBatch = async (imageIds: string[], label?: string): Promise<boolean> => {
+  const startFreeRun = async (
+    source: { dataset_id?: string; folder_path?: string },
+    label: string,
+  ): Promise<boolean> => {
     if (!category || !pipeline || !prep || !settings) return false;
-    if (!imageIds.length) {
-      toast("Select at least one image.", "error");
-      return false;
-    }
     setStarting(true);
     try {
       await updateSettings({
@@ -591,8 +603,8 @@ export function BatchPage() {
         preprocessing: prep,
       });
       const res = await startBatch({
-        images: imageIds,
-        label: label || "",
+        ...source,
+        label,
         categories: category.classes,
         category_definitions: category.definitions,
         category_strategy: category.strategy as CategoryStrategy,
@@ -613,7 +625,10 @@ export function BatchPage() {
       void refreshRuns();
       return true;
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Could not start batch.", "error");
+      toast(
+        err instanceof Error ? err.message : "Could not start batch.",
+        "error",
+      );
       return false;
     } finally {
       setStarting(false);
@@ -625,69 +640,27 @@ export function BatchPage() {
       await startReclassRun();
       return;
     }
-    if (!selected.size) {
-      toast("Select at least one image.", "error");
+    const useFolder = sourceModes.free_annotation === "folder";
+    if (useFolder) {
+      const folder = folderStates.free_annotation;
+      if (!folder.summary) {
+        toast("Validate a server image folder first.", "error");
+        return;
+      }
+      await startFreeRun(
+        { folder_path: folder.path.trim() },
+        `Folder · ${folder.summary.name}`,
+      );
       return;
     }
-    await enqueueBatch(Array.from(selected), "Manual batch");
-  };
-
-  const handleImportSource = async (
-    input: DatasetImportInput,
-    options: { queue: boolean },
-  ): Promise<boolean> => {
-    setImporting(true);
-    setImportNote(null);
-    try {
-      const result = await importDataset({
-        source: input.source,
-        source_type: "auto",
-        provider: input.provider,
-        recursive: input.recursive ?? true,
-        max_items: input.maxItems,
-        version: input.version || undefined,
-        format: input.format || undefined,
-        revision: input.revision || undefined,
-        subpath: input.subpath || undefined,
-        token: input.token || undefined,
-        username: input.username || undefined,
-        save_credentials: input.saveCredentials,
-      });
-      addItems(result.items, true);
-      const warn = result.skipped_count > 0 || result.truncated;
-      setImportNote({
-        tone: warn ? "warn" : "ok",
-        text: summarizeImport(result),
-        result,
-      });
-      if (input.saveCredentials && input.token.trim()) {
-        void reloadSettings();
-      }
-      if (result.items.length) {
-        toast(`Imported ${result.imported} image(s).`, warn ? "info" : "success");
-        if (options.queue) {
-          const batchLimit = Math.max(1, meta?.limits.max_batch_images ?? 200);
-          const ids = result.items.map((item) => item.id);
-          const chunks = Math.ceil(ids.length / batchLimit);
-          for (let i = 0; i < ids.length; i += batchLimit) {
-            await enqueueBatch(
-              ids.slice(i, i + batchLimit),
-              `Imported: ${shortSource(input.source)}${chunks > 1 ? ` (${i / batchLimit + 1}/${chunks})` : ""}`,
-            );
-          }
-        }
-      } else {
-        toast("No new images were imported.", "info");
-      }
-      return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Import failed.";
-      setImportNote({ tone: "danger", text: message });
-      toast(message, "error");
-      return false;
-    } finally {
-      setImporting(false);
+    if (!activeImageDataset) {
+      toast("Import and validate an image dataset first.", "error");
+      return;
     }
+    await startFreeRun(
+      { dataset_id: activeImageDataset.id },
+      `Dataset · ${activeImageDataset.name}`,
+    );
   };
 
   const cancelQueued = async (id: string) => {
@@ -760,8 +733,6 @@ export function BatchPage() {
     );
   }
 
-  const maxImages = meta.limits.max_batch_images;
-
   const downloadZip = () => {
     if (!run) return;
     const url = withToken(`/api/batch/runs/${run.id}/download`);
@@ -795,23 +766,15 @@ export function BatchPage() {
                   ? `${run.message} · ${run.done}/${run.total || run.planned || 0} done${
                       run.failed ? ` · ${run.failed} failed` : ""
                     }${run.running ? ` · ${run.running} running` : ""}`
-                  : task === "reclassification"
-                    ? activeDataset
-                      ? `${activeDataset.name} · ${
-                          selectedSplit === "all"
-                            ? activeDataset.eligible_images
-                            : (activeDataset.splits.find(
-                                (item) => item.name === selectedSplit,
-                              )?.eligible_images ?? 0)
-                        } image(s) · ${
-                          selectedSplit === "all"
-                            ? activeDataset.total_boxes
-                            : (activeDataset.splits.find(
-                                (item) => item.name === selectedSplit,
-                              )?.total_boxes ?? 0)
-                        } box(es) · ${activeDataset.classes.length} dataset class(es)`
-                      : "Import and validate a YOLO dataset to reclassify"
-                    : `${selected.size} image(s) selected · ${category.strategy} mode · ${uploads.length} in library`}
+                  : currentSourceSummary
+                    ? `${currentSourceSummary.name} · ${selectedSourceImages} image(s)${
+                        task === "reclassification"
+                          ? ` · ${selectedSourceBoxes} box(es) · ${currentSourceSummary.classes.length} class(es)`
+                          : ` · ${category.strategy} mode`
+                      }`
+                    : task === "reclassification"
+                      ? "Validate a YOLO folder or choose a dataset to reclassify"
+                      : "Validate an image folder or choose a dataset to annotate"}
             </span>
             {queuedJobs.length ? (
               <Badge tone="warn">{queuedJobs.length} queued</Badge>
@@ -844,9 +807,9 @@ export function BatchPage() {
               onClick={() => void start()}
               loading={starting}
               disabled={
-                task === "reclassification"
-                  ? !activeDataset
-                  : !selected.size
+                currentSourceMode === "folder"
+                  ? !currentFolder.summary || currentFolder.validating
+                  : !currentDataset
               }
             >
               <Play size={15} />{" "}
@@ -950,49 +913,28 @@ export function BatchPage() {
             </div>
           </Card>
 
+          <DataSourceCard
+            task={task}
+            mode={sourceModes[task]}
+            onModeChange={handleModeChange}
+            folder={currentFolder}
+            onFolderPathChange={handleFolderPathChange}
+            onValidateFolder={() => void validateCurrentFolder()}
+            dataset={currentDataset}
+            datasets={currentDatasets}
+            split={selectedSplit}
+            onSplitChange={setSelectedSplit}
+            onSelectDataset={handleSelectDataset}
+            onDatasetImported={handleDatasetImported}
+            onDatasetValidated={handleDatasetValidated}
+            allowLocalImport={meta.limits.allow_local_import}
+            providerMeta={meta.dataset_providers}
+            maxImportFiles={meta.limits.max_import_files}
+            disabled={starting}
+          />
+
           {task === "free_annotation" ? (
             <>
-              <DatasetCard
-                subtitle="Free annotation image library — upload files, folders or archives, or import from Kaggle, Hugging Face, Roboflow, a URL or a server path."
-                badges={
-                  <>
-                    <Badge tone="accent">Library</Badge>
-                    <Badge tone="neutral">{uploads.length} image(s)</Badge>
-                    <Badge tone={selected.size ? "ok" : "neutral"}>
-                      {selected.size} selected
-                    </Badge>
-                  </>
-                }
-              >
-                <ImageGallery
-                  items={uploads}
-                  selected={selected}
-                  onToggle={(id) =>
-                    setSelected((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(id)) next.delete(id);
-                      else next.add(id);
-                      return next;
-                    })
-                  }
-                  onSelectAll={() =>
-                    setSelected(new Set(uploads.map((item) => item.id)))
-                  }
-                  onClearSelection={() => setSelected(new Set())}
-                  onUpload={handleUpload}
-                  onDelete={handleDelete}
-                  uploading={uploading}
-                  maxImages={maxImages}
-                  onImport={handleImportSource}
-                  importing={importing}
-                  importNote={importNote}
-                  maxImportMb={meta.limits.max_import_mb}
-                  maxImportFiles={meta.limits.max_import_files}
-                  allowLocalImport={meta.limits.allow_local_import}
-                  providerMeta={meta.dataset_providers}
-                />
-              </DatasetCard>
-
               <Card className="p-4">
                 <CardHeader
                   icon={<Settings2 size={17} />}
@@ -1056,17 +998,6 @@ export function BatchPage() {
             </>
           ) : (
             <>
-              <YoloDatasetCard
-                dataset={activeDataset}
-                datasets={yoloDatasets}
-                split={selectedSplit}
-                onSplitChange={setSelectedSplit}
-                onSelectDataset={handleSelectDataset}
-                onDatasetImported={handleDatasetImported}
-                onDatasetValidated={handleDatasetValidated}
-                allowLocalImport={meta.limits.allow_local_import}
-                disabled={starting}
-              />
               <Card className="p-4">
                 <CardHeader
                   icon={<Settings2 size={17} />}
