@@ -19,6 +19,10 @@ def node_crop_verify(state: DetectionState) -> Dict[str, Any]:
 
     if not detections_prep or not prep_cfg.get("crop_verify_enabled", False):
         return {"detections_prep": detections_prep}
+    if getattr(pipeline, "decision_classifier", None) is not None:
+        # Decision detection already gates boxes with existence + box confidence;
+        # there is no chat client to run the second-pass crop verifier.
+        return {"detections_prep": detections_prep}
 
     preprocessed_image = state["preprocessed_image"]
     prep_w, prep_h = state["prep_w"], state["prep_h"]

@@ -331,11 +331,40 @@ def main(args=None):
 
     client = None
     llama_manager = None
-    try:
-        client, llama_manager = build_client(args)
-    except Exception as e:
-        logger.error(f"Failed to initialize server or client: {e}")
-        exit(1)
+    decision_classifier = None
+    if bool(getattr(args, "use_decision_model", False)):
+        from decisions import DecisionClassifier
+
+        if bool(getattr(args, "use_batch_api", False)):
+            logger.error(
+                "--use_decision_model cannot be combined with --use_batch_api: "
+                "the OpenRouter Decisions API has no Batch API equivalent."
+            )
+            exit(2)
+        if _class_mode == "free" or "free" in _class_mode:
+            logger.error(
+                "Decision models are closed-set only: class_mode='free' is not "
+                "supported. Use strict or hybrid with explicit classes."
+            )
+            exit(2)
+        if not class_map:
+            logger.error(
+                "Decision models are closed-set: provide --init_class_map "
+                "(data.yaml names) or --categories so the model has classes "
+                "to choose from."
+            )
+            exit(2)
+        try:
+            decision_classifier = DecisionClassifier.from_config(args)
+        except Exception as e:
+            logger.error(f"Failed to initialize decision model: {e}")
+            exit(1)
+    else:
+        try:
+            client, llama_manager = build_client(args)
+        except Exception as e:
+            logger.error(f"Failed to initialize server or client: {e}")
+            exit(1)
 
     image_extensions = tuple(
         ext.strip() if ext.strip().startswith(".") else f".{ext.strip()}"
@@ -466,6 +495,7 @@ def main(args=None):
                 crop_padding_pct=getattr(args, "crop_padding_pct", 0.0) or 0.0,
                 recls_context=getattr(args, "recls_context", "crop") or "crop",
                 crop_resize_ratio=getattr(args, "crop_resize_ratio", None),
+                decision_classifier=decision_classifier,
             )
     except ServerDownError as e:
         # The inference server died/OOMed mid-run. Progress up to the failure
@@ -484,6 +514,8 @@ def main(args=None):
     except Exception as e:
         logger.exception(f"An unexpected error occurred during image processing: {e}")
     finally:
+        if decision_classifier is not None:
+            decision_classifier.close()
         if llama_manager is not None:
             logger.info("Stopping local llama.cpp server...")
             try:

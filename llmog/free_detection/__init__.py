@@ -125,6 +125,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--detector_max_tokens", type=int, default=4096)
     p.add_argument("--judge_max_tokens", type=int, default=1024)
     p.add_argument("--api_retries", type=int, default=3)
+    p.add_argument("--use_decision_model", action="store_true")
+    p.add_argument("--decision_base_url", default="https://openrouter.ai/api/v1")
+    p.add_argument("--decision_api_key", default=None)
+    p.add_argument("--decision_model", default="typesafe/jev-1.14")
+    p.add_argument("--decision_min_confidence", type=float, default=0.0)
+    p.add_argument("--decision_box_min_confidence", type=float, default=0.5)
+    p.add_argument("--decision_existence_threshold", type=float, default=0.5)
+    p.add_argument("--decision_timeout", type=float, default=90.0)
+    p.add_argument("--decision_retries", type=int, default=3)
 
     # --- Preprocessing ---
     p.add_argument(
@@ -351,24 +360,47 @@ def main(args=None) -> None:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(2)
 
-    # PipelineConfig is a pydantic BaseModel; both it and argparse Namespace
-    # expose the same dotted attribute API.
-    base_url = args.base_url
-    if not base_url:
-        base_url = "http://localhost:8080/v1"
-    detector_client = OpenAI(api_key=args.api_key, base_url=base_url)
-    judge_url = args.judge_url or base_url
-    judge_client = (
-        OpenAI(api_key=args.api_key, base_url=judge_url)
-        if judge_url != base_url
-        else detector_client
-    )
-
     # Parse categories
     categories = [c.strip() for c in args.categories.split(",") if c.strip()]
     if not categories:
         print("ERROR: --categories must contain at least one entry.", file=sys.stderr)
         sys.exit(1)
+
+    use_decision = bool(getattr(args, "use_decision_model", False))
+    decision_classifier = None
+    if use_decision:
+        from decisions import DecisionClassifier
+
+        if any(c == "*" for c in categories):
+            print(
+                "ERROR: decision-model detection requires explicit categories; "
+                "open-world '*' is not supported.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        try:
+            decision_classifier = DecisionClassifier.from_config(args)
+        except Exception as exc:
+            print(f"ERROR: failed to initialize decision model: {exc}", file=sys.stderr)
+            sys.exit(1)
+        detector_client = None
+        judge_client = None
+        detector_model = judge_model = decision_classifier.model
+    else:
+        # PipelineConfig is a pydantic BaseModel; both it and argparse Namespace
+        # expose the same dotted attribute API.
+        base_url = args.base_url
+        if not base_url:
+            base_url = "http://localhost:8080/v1"
+        detector_client = OpenAI(api_key=args.api_key, base_url=base_url)
+        judge_url = args.judge_url or base_url
+        judge_client = (
+            OpenAI(api_key=args.api_key, base_url=judge_url)
+            if judge_url != base_url
+            else detector_client
+        )
+        detector_model = args.detector_model
+        judge_model = args.judge_model
     # Normalize escaped "\n" literals (PowerShell double-quoted strings pass
     # them through literally) so one-per-line definitions render correctly.
     _definitions = getattr(args, "definitions", "") or ""
@@ -386,9 +418,9 @@ def main(args=None) -> None:
     pipeline = ObjectDetectionPipeline(
         detector_client=detector_client,
         judge_client=judge_client,
-        detector_model=args.detector_model,
-        judge_model=args.judge_model,
-        max_rounds=args.max_rounds,
+        detector_model=detector_model,
+        judge_model=judge_model,
+        max_rounds=1 if use_decision else args.max_rounds,
         score_threshold=args.score_threshold,
         detector_temperature=args.detector_temperature,
         detector_top_p=args.detector_top_p,
@@ -397,65 +429,73 @@ def main(args=None) -> None:
         judge_max_tokens=args.judge_max_tokens,
         api_retries=args.api_retries,
         preprocessing_config=prep_config,
+        decision_classifier=decision_classifier,
     )
 
     from pathlib import Path
 
-    out_dir = getattr(args, "output_dir", None) or args.output_folder
-    out_base = Path(out_dir)
-    out_base.mkdir(parents=True, exist_ok=True)
-    all_results = []
+    try:
+        out_dir = getattr(args, "output_dir", None) or args.output_folder
+        out_base = Path(out_dir)
+        out_base.mkdir(parents=True, exist_ok=True)
+        all_results = []
 
-    for image_path in args.images:
-        p = Path(image_path)
-        if not p.is_file():
-            print(f"WARNING: image not found, skipping: {image_path}", file=sys.stderr)
-            continue
+        for image_path in args.images:
+            p = Path(image_path)
+            if not p.is_file():
+                print(
+                    f"WARNING: image not found, skipping: {image_path}", file=sys.stderr
+                )
+                continue
 
-        image_out_dir = out_base / p.stem
-        print(f"\n{'=' * 60}")
-        print(f"Processing: {p.name}  →  {image_out_dir}")
-        print(f"{'=' * 60}")
+            image_out_dir = out_base / p.stem
+            print(f"\n{'=' * 60}")
+            print(f"Processing: {p.name}  →  {image_out_dir}")
+            print(f"{'=' * 60}")
 
-        def on_round(round_result, _annotated):
-            print(
-                f"  Round {round_result.round}: "
-                f"score {round_result.score}/10, "
-                f"{len(round_result.detections)} detection(s)"
-                + ("  [parse error]" if round_result.parse_error else "")
-            )
+            def on_round(round_result, _annotated):
+                print(
+                    f"  Round {round_result.round}: "
+                    f"score {round_result.score}/10, "
+                    f"{len(round_result.detections)} detection(s)"
+                    + ("  [parse error]" if round_result.parse_error else "")
+                )
 
-        try:
-            best, history = pipeline.run(
-                image_path=str(p),
-                categories=categories,
-                category_definitions=_definitions,
-                show_plot=not args.no_plot,
-                output_dir=str(image_out_dir),
-                progress_callback=on_round,
-            )
-            print(
-                f"  ✅ Best: round {best['round']}, score {best['score']}/10, "
-                f"{len(best['detections'] or [])} detection(s)"
-            )
-            all_results.append(
-                {
-                    "image": str(p),
-                    "status": "ok",
-                    "best_round": best["round"],
-                    "best_score": best["score"],
-                    "n_detections": len(best["detections"] or []),
-                    "output_dir": str(image_out_dir),
-                }
-            )
-        except Exception as exc:  # noqa: BLE001
-            print(f"  ❌ ERROR: {exc}", file=sys.stderr)
-            all_results.append({"image": str(p), "status": f"error: {exc}"})
+            try:
+                best, history = pipeline.run(
+                    image_path=str(p),
+                    categories=categories,
+                    category_definitions=_definitions,
+                    show_plot=not args.no_plot,
+                    output_dir=str(image_out_dir),
+                    progress_callback=on_round,
+                )
+                print(
+                    f"  ✅ Best: round {best['round']}, score {best['score']}/10, "
+                    f"{len(best['detections'] or [])} detection(s)"
+                )
+                all_results.append(
+                    {
+                        "image": str(p),
+                        "status": "ok",
+                        "best_round": best["round"],
+                        "best_score": best["score"],
+                        "n_detections": len(best["detections"] or []),
+                        "output_dir": str(image_out_dir),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ❌ ERROR: {exc}", file=sys.stderr)
+                all_results.append({"image": str(p), "status": f"error: {exc}"})
 
-    # Write summary
-    summary_path = out_base / "summary.json"
-    summary_path.write_text(json.dumps(all_results, indent=2))
-    print(f"\nSummary written to {summary_path.resolve()}")
+        # Write summary
+        summary_path = out_base / "summary.json"
+        summary_path.write_text(json.dumps(all_results, indent=2))
+        print(f"\nSummary written to {summary_path.resolve()}")
+
+    finally:
+        if decision_classifier is not None:
+            decision_classifier.close()
 
 
 if __name__ == "__main__":

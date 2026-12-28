@@ -14,8 +14,9 @@ class LoginRequest(BaseModel):
 
 # ── Settings ──────────────────────────────────────────────────────────────
 class SettingsPatch(BaseModel):
-    endpoint_mode: Optional[Literal["local", "external"]] = None
+    endpoint_mode: Optional[Literal["local", "external", "decisions"]] = None
     external: Optional[Dict[str, Any]] = None
+    decisions: Optional[Dict[str, Any]] = None
     local: Optional[Dict[str, Any]] = None
     categories: Optional[Dict[str, Any]] = None
     pipeline: Optional[Dict[str, Any]] = None
@@ -30,6 +31,7 @@ class EndpointTestRequest(BaseModel):
     url: str
     api_key: str = ""
     model: str = ""
+    mode: str = "external"
 
 
 # ── Server ────────────────────────────────────────────────────────────────
@@ -91,8 +93,12 @@ class PreprocessingOptions(BaseModel):
 # ── Batch ─────────────────────────────────────────────────────────────────
 class BatchRunRequest(BaseModel):
     images: List[str] = Field(default_factory=list, description="Upload IDs")
-    dataset_id: Optional[str] = Field(default=None, description="Managed image dataset id")
-    folder_path: Optional[str] = Field(default=None, description="Server image folder path")
+    dataset_id: Optional[str] = Field(
+        default=None, description="Managed image dataset id"
+    )
+    folder_path: Optional[str] = Field(
+        default=None, description="Server image folder path"
+    )
     label: str = ""
     categories: str = ""
     category_definitions: str = ""

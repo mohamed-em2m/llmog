@@ -489,13 +489,21 @@ def crop_with_padding(
 
 def classify_region(
     crop_pil: Image.Image,
-    client: OpenAI,
+    client: Any,
     model_name: str,
     classes: List[str],
     class_definitions: str = "",
     class_mode: str = "strict",
+    decision_classifier: Any = None,
 ) -> Dict[str, Any]:
     """Ask the VLM to classify a cropped region under the selected class expectation mode."""
+    if decision_classifier is not None:
+        return decision_classifier.classify_crop(
+            crop_pil,
+            classes,
+            class_definitions=class_definitions,
+            class_mode=class_mode,
+        )
     buf = io.BytesIO()
     crop_pil.convert("RGB").save(buf, format="JPEG", quality=92)
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
@@ -580,11 +588,12 @@ def classify_region(
 
 async def _classify_one_async(
     crop: Image.Image,
-    client: OpenAI,
+    client: Any,
     model_name: str,
     classes: List[str],
     class_definitions: str,
     class_mode: str,
+    decision_classifier: Any = None,
 ) -> Dict[str, Any]:
     """Async wrapper for classify_region via asyncio.to_thread for parallel mode."""
     try:
@@ -596,6 +605,7 @@ async def _classify_one_async(
             classes,
             class_definitions,
             class_mode,
+            decision_classifier,
         )
     except Exception as e:
         return {"class": "error", "confidence": 0, "reasoning": f"API error: {e}"}
@@ -755,6 +765,8 @@ async def classify_regions_gui(
     ext_model_name: str = "",
     local_server_port: int | str | None = None,
     request_mode: str = "parallel",
+    use_decision_model: bool = False,
+    decision_config: Any = None,
 ) -> Tuple[str, Any, str, str]:
     """Interactive Draw-and-Recognize handler – now returns a DetectionViewer payload.
 
@@ -770,6 +782,14 @@ async def classify_regions_gui(
     if not classes and "free" not in mode_norm:
         return (
             f"Error: provide at least one target class for {class_mode.capitalize()} mode (or switch to Free Classify).",
+            None,
+            _RECLS_EMPTY_TABLE,
+            "",
+        )
+
+    if use_decision_model and "free" in mode_norm:
+        return (
+            "Error: decision models are closed-set only — choose Strict or Hybrid mode with explicit classes.",
             None,
             _RECLS_EMPTY_TABLE,
             "",
@@ -793,229 +813,268 @@ async def classify_regions_gui(
             "",
         )
 
+    decision_classifier = None
+    if use_decision_model:
+        from decisions import DecisionClassifier
+
+        try:
+            decision_classifier = DecisionClassifier.from_config(decision_config or {})
+            client, model_name = None, decision_classifier.model
+        except Exception as e:
+            return f"Error: {e}", None, _RECLS_EMPTY_TABLE, ""
+    else:
+        try:
+            client, model_name = make_recls_client(
+                use_external_api,
+                ext_api_url,
+                ext_api_key,
+                ext_model_name,
+                local_server_port,
+            )
+        except ValueError as e:
+            return f"Error: {e}", None, _RECLS_EMPTY_TABLE, ""
+
     try:
-        client, model_name = make_recls_client(
-            use_external_api,
-            ext_api_url,
-            ext_api_key,
-            ext_model_name,
-            local_server_port,
-        )
-    except ValueError as e:
-        return f"Error: {e}", None, _RECLS_EMPTY_TABLE, ""
-
-    background_raw = editor_value.get("background")
-    background = _to_pil_rgb(background_raw)
-    if background is None:
-        return (
-            "Error: could not load background image from editor.",
-            None,
-            _RECLS_EMPTY_TABLE,
-            "",
-        )
-
-    regions = extract_regions(editor_value)
-    if not regions:
-        # Return DetectionViewer payload even for empty regions (image + no boxes)
-        return (
-            "No drawn regions detected. Draw strokes or boxes over objects, then run again.",
-            (background, []),
-            _RECLS_EMPTY_TABLE,
-            "",
-        )
-
-    w_img, h_img = background.size
-
-    class_ids = {c: i for i, c in enumerate(classes)}
-    discovered_new_classes = []
-
-    rows = []
-    yolo_lines = []
-    conf_min = float(conf_threshold or 0)
-    # Collect viewer annotations – built in one pass without PIL drawing
-    viewer_labels: List[str] = []
-    viewer_scores: List[float] = []
-    viewer_regions: List[Dict[str, int]] = []
-
-    # ── Prepare crops once (shared across request modes) ──
-    crops = [crop_with_padding(background, reg, pad_pct) for reg in regions]
-    mode_req = (request_mode or "parallel").lower().strip()
-
-    results: List[Dict[str, Any]] = []
-    if mode_req == "batched":
-        # Optional single multi-image request: 1×N images, 1 round-trip
-        try:
-            results = classify_regions_batched(
-                crops, client, model_name, classes, class_definitions, class_mode
+        background_raw = editor_value.get("background")
+        background = _to_pil_rgb(background_raw)
+        if background is None:
+            return (
+                "Error: could not load background image from editor.",
+                None,
+                _RECLS_EMPTY_TABLE,
+                "",
             )
-            if len(results) != len(regions):
-                raise ValueError(
-                    f"Batched returned {len(results)} results for {len(regions)} regions"
-                )
-        except Exception as e:
-            logger.warning(
-                f"Batched single-request failed ({e}), falling back to sequential"
+
+        regions = extract_regions(editor_value)
+        if not regions:
+            # Return DetectionViewer payload even for empty regions (image + no boxes)
+            return (
+                "No drawn regions detected. Draw strokes or boxes over objects, then run again.",
+                (background, []),
+                _RECLS_EMPTY_TABLE,
+                "",
             )
-            results = []
-            for crop in crops:
-                try:
-                    results.append(
-                        classify_region(
-                            crop,
-                            client,
-                            model_name,
-                            classes,
-                            class_definitions,
-                            class_mode,
-                        )
-                    )
-                except Exception as ex:
-                    results.append(
-                        {
-                            "class": "error",
-                            "confidence": 0,
-                            "reasoning": f"API error: {ex}",
-                        }
-                    )
-    elif mode_req == "parallel":
-        # Parallel via asyncio.gather + to_thread – ~4× faster than sequential, keeps per-region prompts
-        try:
-            # classify_regions_gui is async, so we can await gather directly
-            tasks = [
-                _classify_one_async(
-                    crop, client, model_name, classes, class_definitions, class_mode
-                )
-                for crop in crops
-            ]
-            results = await asyncio.gather(*tasks)
-        except Exception as e:
-            logger.warning(
-                f"Parallel asyncio.gather failed ({e}), falling back to sequential"
-            )
-            results = []
-            for crop in crops:
-                try:
-                    results.append(
-                        classify_region(
-                            crop,
-                            client,
-                            model_name,
-                            classes,
-                            class_definitions,
-                            class_mode,
-                        )
-                    )
-                except Exception as ex:
-                    results.append(
-                        {
-                            "class": "error",
-                            "confidence": 0,
-                            "reasoning": f"API error: {ex}",
-                        }
-                    )
-    else:  # sequential
-        results = []
-        for crop in crops:
+
+        w_img, h_img = background.size
+
+        class_ids = {c: i for i, c in enumerate(classes)}
+        discovered_new_classes = []
+
+        rows = []
+        yolo_lines = []
+        conf_min = float(conf_threshold or 0)
+        # Collect viewer annotations – built in one pass without PIL drawing
+        viewer_labels: List[str] = []
+        viewer_scores: List[float] = []
+        viewer_regions: List[Dict[str, int]] = []
+
+        # ── Prepare crops once (shared across request modes) ──
+        crops = [crop_with_padding(background, reg, pad_pct) for reg in regions]
+        mode_req = (request_mode or "parallel").lower().strip()
+
+        results: List[Dict[str, Any]] = []
+        if mode_req == "batched" and decision_classifier is None:
+            # Optional single multi-image request: 1×N images, 1 round-trip
             try:
-                results.append(
-                    classify_region(
-                        crop, client, model_name, classes, class_definitions, class_mode
+                results = classify_regions_batched(
+                    crops, client, model_name, classes, class_definitions, class_mode
+                )
+                if len(results) != len(regions):
+                    raise ValueError(
+                        f"Batched returned {len(results)} results for {len(regions)} regions"
                     )
-                )
             except Exception as e:
-                results.append(
-                    {"class": "error", "confidence": 0, "reasoning": f"API error: {e}"}
+                logger.warning(
+                    f"Batched single-request failed ({e}), falling back to sequential"
                 )
+                results = []
+                for crop in crops:
+                    try:
+                        results.append(
+                            classify_region(
+                                crop,
+                                client,
+                                model_name,
+                                classes,
+                                class_definitions,
+                                class_mode,
+                                decision_classifier,
+                            )
+                        )
+                    except Exception as ex:
+                        results.append(
+                            {
+                                "class": "error",
+                                "confidence": 0,
+                                "reasoning": f"API error: {ex}",
+                            }
+                        )
+        elif mode_req in ("parallel", "batched"):
+            # Parallel via asyncio.gather + to_thread – ~4× faster than sequential, keeps per-region prompts
+            try:
+                # classify_regions_gui is async, so we can await gather directly
+                tasks = [
+                    _classify_one_async(
+                        crop,
+                        client,
+                        model_name,
+                        classes,
+                        class_definitions,
+                        class_mode,
+                        decision_classifier,
+                    )
+                    for crop in crops
+                ]
+                results = await asyncio.gather(*tasks)
+            except Exception as e:
+                logger.warning(
+                    f"Parallel asyncio.gather failed ({e}), falling back to sequential"
+                )
+                results = []
+                for crop in crops:
+                    try:
+                        results.append(
+                            classify_region(
+                                crop,
+                                client,
+                                model_name,
+                                classes,
+                                class_definitions,
+                                class_mode,
+                                decision_classifier,
+                            )
+                        )
+                    except Exception as ex:
+                        results.append(
+                            {
+                                "class": "error",
+                                "confidence": 0,
+                                "reasoning": f"API error: {ex}",
+                            }
+                        )
+        else:  # sequential
+            results = []
+            for crop in crops:
+                try:
+                    results.append(
+                        classify_region(
+                            crop,
+                            client,
+                            model_name,
+                            classes,
+                            class_definitions,
+                            class_mode,
+                            decision_classifier,
+                        )
+                    )
+                except Exception as e:
+                    results.append(
+                        {
+                            "class": "error",
+                            "confidence": 0,
+                            "reasoning": f"API error: {e}",
+                        }
+                    )
 
-    # ── Build UI rows/YOLO/viewer from results (order-preserving) ──
-    for idx, (reg, result) in enumerate(zip(regions, results)):
-        cls = (str(result.get("class") or "").strip()).lower()
-        confidence = result.get("confidence", 0)
-        try:
-            confidence = float(confidence)
-        except (TypeError, ValueError):
-            confidence = 0.0
-        reasoning = str(result.get("reasoning") or "").strip()
+        # ── Build UI rows/YOLO/viewer from results (order-preserving) ──
+        for idx, (reg, result) in enumerate(zip(regions, results)):
+            cls = (str(result.get("class") or "").strip()).lower()
+            confidence = result.get("confidence", 0)
+            try:
+                confidence = float(confidence)
+            except (TypeError, ValueError):
+                confidence = 0.0
+            reasoning = str(result.get("reasoning") or "").strip()
 
-        is_new = bool(result.get("is_new_class")) or (
-            cls not in classes and cls not in ("none", "error")
+            is_new = bool(result.get("is_new_class")) or (
+                cls not in classes and cls not in ("none", "error")
+            )
+
+            if is_new and cls not in ("none", "error"):
+                if cls not in class_ids:
+                    class_ids[cls] = len(class_ids)
+                    if cls not in discovered_new_classes:
+                        discovered_new_classes.append(cls)
+
+            # Tag formatting & viewer label
+            if confidence < conf_min:
+                viewer_label = f"{cls} (LOW {confidence:.0f}%)"
+                origin_badge = (
+                    '<span class="status-badge badge-stopped">Low Conf</span>'
+                )
+            elif is_new:
+                viewer_label = f"✨{cls} ({confidence:.0f}%)"
+                origin_badge = '<span class="status-badge" style="background:#818cf8;color:#000;font-weight:700">NEW</span>'
+            else:
+                viewer_label = f"{cls} ({confidence:.0f}%)"
+                origin_badge = '<span class="status-badge badge-running">Target</span>'
+
+            # Collect for viewer (no PIL drawing – client renders)
+            viewer_labels.append(viewer_label)
+            viewer_scores.append(float(confidence))
+            viewer_regions.append(reg)
+
+            # Generate YOLO line if confidence meets threshold and not none/error
+            if cls in class_ids and cls != "none" and confidence >= conf_min:
+                w_px = reg["x2"] - reg["x1"]
+                h_px = reg["y2"] - reg["y1"]
+                if w_px > 0 and h_px > 0:
+                    xc = (reg["x1"] + reg["x2"]) / 2.0 / w_img
+                    yc = (reg["y1"] + reg["y2"]) / 2.0 / h_img
+                    nw = w_px / w_img
+                    nh = h_px / h_img
+                    xc = max(0.0, min(1.0, xc))
+                    yc = max(0.0, min(1.0, yc))
+                    nw = max(0.0, min(1.0, nw))
+                    nh = max(0.0, min(1.0, nh))
+                    yolo_lines.append(
+                        f"{class_ids[cls]} {xc:.6f} {yc:.6f} {nw:.6f} {nh:.6f}"
+                    )
+
+            conf_txt = f"{confidence:.0f}%" if cls != "error" else "—"
+            cls_disp = html.escape(cls) if cls != "error" else "⚠ error"
+            reason_esc = html.escape(reasoning[:160])
+            rows.append(
+                f"<tr><td>#{idx + 1}</td><td><b>{cls_disp}</b></td>"
+                f"<td>{origin_badge}</td><td>{conf_txt}</td><td>{reason_esc}</td></tr>"
+            )
+
+        # Build viewer payload – defer all box rendering to DetectionViewer JS canvas
+        from interface.viewer_utils import (
+            region_results_to_annotations,
+            build_viewer_payload as _build_payload,
         )
 
-        if is_new and cls not in ("none", "error"):
-            if cls not in class_ids:
-                class_ids[cls] = len(class_ids)
-                if cls not in discovered_new_classes:
-                    discovered_new_classes.append(cls)
+        # Reuse palette colours; region_results_to_annotations assigns per-index colour
+        viewer_anns = region_results_to_annotations(
+            viewer_regions, viewer_labels, viewer_scores
+        )
+        viewer_payload = _build_payload(background, viewer_anns)
 
-        # Tag formatting & viewer label
-        if confidence < conf_min:
-            viewer_label = f"{cls} (LOW {confidence:.0f}%)"
-            origin_badge = '<span class="status-badge badge-stopped">Low Conf</span>'
-        elif is_new:
-            viewer_label = f"✨{cls} ({confidence:.0f}%)"
-            origin_badge = '<span class="status-badge" style="background:#818cf8;color:#000;font-weight:700">NEW</span>'
-        else:
-            viewer_label = f"{cls} ({confidence:.0f}%)"
-            origin_badge = '<span class="status-badge badge-running">Target</span>'
-
-        # Collect for viewer (no PIL drawing – client renders)
-        viewer_labels.append(viewer_label)
-        viewer_scores.append(float(confidence))
-        viewer_regions.append(reg)
-
-        # Generate YOLO line if confidence meets threshold and not none/error
-        if cls in class_ids and cls != "none" and confidence >= conf_min:
-            w_px = reg["x2"] - reg["x1"]
-            h_px = reg["y2"] - reg["y1"]
-            if w_px > 0 and h_px > 0:
-                xc = (reg["x1"] + reg["x2"]) / 2.0 / w_img
-                yc = (reg["y1"] + reg["y2"]) / 2.0 / h_img
-                nw = w_px / w_img
-                nh = h_px / h_img
-                xc = max(0.0, min(1.0, xc))
-                yc = max(0.0, min(1.0, yc))
-                nw = max(0.0, min(1.0, nw))
-                nh = max(0.0, min(1.0, nh))
-                yolo_lines.append(
-                    f"{class_ids[cls]} {xc:.6f} {yc:.6f} {nw:.6f} {nh:.6f}"
-                )
-
-        conf_txt = f"{confidence:.0f}%" if cls != "error" else "—"
-        cls_disp = html.escape(cls) if cls != "error" else "⚠ error"
-        reason_esc = html.escape(reasoning[:160])
-        rows.append(
-            f"<tr><td>#{idx + 1}</td><td><b>{cls_disp}</b></td>"
-            f"<td>{origin_badge}</td><td>{conf_txt}</td><td>{reason_esc}</td></tr>"
+        # Build YOLO output header with class mapping
+        yolo_header_lines = ["# Class Index Mapping:"]
+        for c_name, c_idx in class_ids.items():
+            tag = " (new)" if c_name in discovered_new_classes else ""
+            yolo_header_lines.append(f"# {c_idx}: {c_name}{tag}")
+        yolo_header_lines.append("")
+        full_yolo_text = (
+            "\n".join(yolo_header_lines + yolo_lines)
+            if yolo_lines
+            else "\n".join(yolo_header_lines)
         )
 
-    # Build viewer payload – defer all box rendering to DetectionViewer JS canvas
-    from interface.viewer_utils import (
-        region_results_to_annotations,
-        build_viewer_payload as _build_payload,
-    )
-
-    # Reuse palette colours; region_results_to_annotations assigns per-index colour
-    viewer_anns = region_results_to_annotations(
-        viewer_regions, viewer_labels, viewer_scores
-    )
-    viewer_payload = _build_payload(background, viewer_anns)
-
-    # Build YOLO output header with class mapping
-    yolo_header_lines = ["# Class Index Mapping:"]
-    for c_name, c_idx in class_ids.items():
-        tag = " (new)" if c_name in discovered_new_classes else ""
-        yolo_header_lines.append(f"# {c_idx}: {c_name}{tag}")
-    yolo_header_lines.append("")
-    full_yolo_text = (
-        "\n".join(yolo_header_lines + yolo_lines)
-        if yolo_lines
-        else "\n".join(yolo_header_lines)
-    )
-
-    new_info = (
-        f" (discovered {len(discovered_new_classes)} new class(es): {', '.join(discovered_new_classes)})"
-        if discovered_new_classes
-        else ""
-    )
-    status = f"Mode: {class_mode.capitalize()} | Recognized {len(regions)} region(s) -> {len(yolo_lines)} YOLO label(s){new_info}"
-    return status, viewer_payload, render_recls_table(rows, class_mode), full_yolo_text
+        new_info = (
+            f" (discovered {len(discovered_new_classes)} new class(es): {', '.join(discovered_new_classes)})"
+            if discovered_new_classes
+            else ""
+        )
+        status = f"Mode: {class_mode.capitalize()} | Recognized {len(regions)} region(s) -> {len(yolo_lines)} YOLO label(s){new_info}"
+        return (
+            status,
+            viewer_payload,
+            render_recls_table(rows, class_mode),
+            full_yolo_text,
+        )
+    finally:
+        if decision_classifier is not None:
+            decision_classifier.close()

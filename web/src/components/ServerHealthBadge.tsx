@@ -31,6 +31,15 @@ export function ServerHealthBadge() {
     };
   }, []);
 
+  if (settings?.endpoint_mode === "decisions") {
+    return (
+      <span title="OpenRouter Decisions API">
+        <Badge tone="ok">
+          Decisions · {settings.decisions?.model || "decision model"}
+        </Badge>
+      </span>
+    );
+  }
   if (settings?.endpoint_mode === "external") {
     return (
       <Badge tone="info">

@@ -53,17 +53,22 @@ class ObjectDetectionPipeline:
         feedback_image_mode: str = "original",
         external_api: bool = False,
         sampling_params_supported: bool = True,
+        decision_classifier: Optional[Any] = None,
     ):
+        self.decision_classifier = decision_classifier
         self.detector_client = detector_client or client
         self.judge_client = judge_client or client
-        if self.detector_client is None or self.judge_client is None:
+        if decision_classifier is None and (
+            self.detector_client is None or self.judge_client is None
+        ):
             raise ValueError(
                 "Provide either `client` (used for both roles) or both "
                 "`detector_client` and `judge_client`."
             )
         self.detector_model = detector_model
         self.judge_model = judge_model
-        self.max_rounds = max_rounds
+        # Decision models are single-pass: no detector/judge chat loop.
+        self.max_rounds = 1 if decision_classifier is not None else max_rounds
         self.score_threshold = score_threshold
         self.detector_template = detector_template
         self.judge_template = judge_template

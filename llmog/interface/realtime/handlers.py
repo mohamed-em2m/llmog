@@ -42,6 +42,26 @@ def _frame_diff_percent(a: np.ndarray, b: np.ndarray) -> float:
         return 100.0
 
 
+def validate_decision_realtime_request(
+    category_strategy: str,
+    categories_str: str,
+    decision_config: Any = None,
+) -> str | None:
+    """Return a user-facing error when a decision model gets an open-world request."""
+    if not decision_config:
+        return None
+    mode_norm = (category_strategy or "strict").lower().strip()
+    categories = [c.strip() for c in (categories_str or "").split(",") if c.strip()]
+    if "free" in mode_norm or any(c == "*" for c in categories):
+        return (
+            "Decision models require explicit categories in Strict or Hybrid "
+            "mode; Free mode / open-world '*' is not supported."
+        )
+    if not categories:
+        return "Decision models require at least one explicit category."
+    return None
+
+
 def process_single_frame(
     frame: np.ndarray,
     categories_str: str,
@@ -90,6 +110,7 @@ def process_single_frame(
     detector_temp: float = 0.9,
     stream_mode: str = "Webcam Stream",
     same_window_on: bool = False,
+    decision_config: dict | None = None,
 ) -> Tuple[Any, Any, str, SessionDetector]:
     """Continuous Live Streaming Processor – now returns both DetectionViewer payload and same-window boxes.
 
@@ -141,6 +162,11 @@ def process_single_frame(
         if should_submit:
             # copy only when we will submit (saves 1× frame copy on skipped ticks)
             session._last_submitted_frame = frame.copy()
+            err = validate_decision_realtime_request(
+                category_strategy, categories_str, decision_config
+            )
+            if err:
+                raise ValueError(err)
             mode_norm = (category_strategy or "strict").lower().strip()
             categories = [
                 c.strip() for c in (categories_str or "").split(",") if c.strip()
@@ -203,6 +229,7 @@ def process_single_frame(
                 model_name,
                 prep_config,
                 pipeline_params,
+                decision_config,
             )
             session.last_detect_time = now
 
@@ -277,6 +304,7 @@ def process_video_frames(
     detector_temp: float = 0.9,
     tracker_algorithm: str = "ByteTrack",
     progress=gr.Progress(),
+    decision_config: dict | None = None,
 ) -> Tuple[Any, Any, str]:
     """Synchronous video file sampling – returns Gallery (all sampled frames) + DetectionViewer payload (last frame).
 
@@ -318,6 +346,11 @@ def process_video_frames(
         step = len(frames) / 60
         frames = [frames[int(i * step)] for i in range(60)]
 
+    err = validate_decision_realtime_request(
+        category_strategy, categories_str, decision_config
+    )
+    if err:
+        return [], None, err
     mode_norm = (category_strategy or "strict").lower().strip()
     categories = [c.strip() for c in (categories_str or "").split(",") if c.strip()]
     if not categories:
@@ -386,6 +419,7 @@ def process_video_frames(
                 model_name,
                 prep_config,
                 pipeline_params,
+                decision_config=decision_config,
             )
             tracked_boxes = (
                 tracker.update_with_detections(

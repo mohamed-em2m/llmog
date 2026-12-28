@@ -74,6 +74,7 @@ def process_one_image(
     crop_padding_pct: float = 0.0,
     recls_context: str = "crop",
     crop_resize_ratio=None,
+    decision_classifier=None,
 ):
     """Relabel every box in a single image. Thread-safe w.r.t. class_map and stats.
 
@@ -422,6 +423,7 @@ def process_one_image(
                 drop_none=drop_none,
                 extra_body=extra_body,
                 region_context="full_som" if _som_mode else "crop",
+                decision_classifier=decision_classifier,
             )
         except Exception as e:
             logger.error(f"Model call failed for {img_file}: {e}")

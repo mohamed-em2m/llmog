@@ -321,6 +321,24 @@ def node_detector(state: DetectionState) -> Dict[str, Any]:
 
     logger.info("=== Round %d/%d (LangGraph) ===", round_num, max_rounds)
 
+    if getattr(pipeline, "decision_classifier", None) is not None:
+        from decisions import detect_image_with_decisions, detections_to_raw_text
+
+        detections_prep = detect_image_with_decisions(
+            pipeline.decision_classifier,
+            preprocessed_image,
+            categories,
+            category_definitions,
+            use_tiling=bool(prep_cfg.get("tiling_enabled", False)),
+            tile_size=float(prep_cfg.get("tile_size", 512) or 512),
+            tile_overlap=float(prep_cfg.get("tile_overlap", 0.2) or 0.2),
+        )
+        return {
+            "detections_prep": detections_prep,
+            "raw_detector_output": detections_to_raw_text(detections_prep),
+            "parse_error": None,
+        }
+
     annotated_prep_image, annotated_prep_uri = _prepare_annotated_feedback_image(
         pipeline=pipeline,
         preprocessed_image=preprocessed_image,

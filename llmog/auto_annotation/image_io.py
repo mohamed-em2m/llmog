@@ -209,6 +209,7 @@ def detect_defect(
     drop_none: bool = True,
     extra_body=None,
     region_context: str = "crop",
+    decision_classifier=None,
 ):
     """
     Ask the model to classify a cropped defect region.
@@ -231,6 +232,25 @@ def detect_defect(
 
     Returns dict like {"class": "spot", "confidence": 4}
     """
+    if decision_classifier is not None:
+        pred = decision_classifier.classify_crop(
+            crop_image,
+            known_class_names,
+            class_definitions=class_definitions,
+            class_mode=class_mode,
+            none_labels=none_labels,
+        )
+        # auto_label uses the 1-5 confidence scale (low-confidence review log);
+        # decision decisions return probabilities on the 0-100 scale.
+        try:
+            pct = float(pred.get("confidence", 0) or 0)
+        except (TypeError, ValueError):
+            pct = 0.0
+        pred = {
+            **pred,
+            "confidence": max(1, min(5, int(round(pct / 20.0)) or 1)),
+        }
+        return pred
     create_kwargs = build_classify_body(
         crop_image,
         model_name,

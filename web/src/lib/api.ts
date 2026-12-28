@@ -127,14 +127,20 @@ export const getTunnel = () =>
 export const getSettings = () => apiGet<Settings>("/api/settings");
 export const saveSettings = (patch: Partial<Settings>) =>
   apiPut<Settings>("/api/settings", patch);
-export const testEndpoint = (url: string, apiKey: string, model: string) =>
+export const testEndpoint = (
+  url: string,
+  apiKey: string,
+  model: string,
+  mode: "external" | "decisions" = "external",
+) =>
   apiPost<{
     ok: boolean;
     message: string;
     models?: string[];
     model_available?: boolean;
+    box_support?: boolean;
     status?: number;
-  }>("/api/settings/test-endpoint", { url, api_key: apiKey, model });
+  }>("/api/settings/test-endpoint", { url, api_key: apiKey, model, mode });
 
 // ── Server ────────────────────────────────────────────────────────────────
 export const getServerStatus = () => apiGet<ServerStatus>("/api/server/status");

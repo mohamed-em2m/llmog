@@ -20,6 +20,7 @@ _LOCK = threading.RLock()
 _SECRET_FIELDS = {
     ("external", "api_key"),
     ("external", "tunnel_token"),
+    ("decisions", "api_key"),
     ("datasets", "kaggle_key"),
     ("datasets", "hf_token"),
     ("datasets", "roboflow_api_key"),
@@ -27,11 +28,21 @@ _SECRET_FIELDS = {
 _MASK = "••••••••"
 
 DEFAULTS: Dict[str, Any] = {
-    "endpoint_mode": "local",  # local | external
+    "endpoint_mode": "local",  # local | external | decisions
     "external": {
         "url": "https://api.openai.com/v1",
         "api_key": "",
         "model": "gpt-4.1",
+    },
+    "decisions": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": "",
+        "model": "typesafe/jev-1.14",
+        "min_confidence": 0.0,
+        "box_min_confidence": 0.5,
+        "existence_threshold": 0.5,
+        "timeout": 90.0,
+        "retries": 3,
     },
     "local": {
         "preset": "unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL",
@@ -226,6 +237,27 @@ def endpoint_config() -> Dict[str, Any]:
         mode = _settings.get("endpoint_mode", "local")
         ext = copy.deepcopy(_settings.get("external", {}))
         local = copy.deepcopy(_settings.get("local", {}))
+        dec = copy.deepcopy(_settings.get("decisions", {}))
+    decision_keys = {
+        "use_decision_model": mode == "decisions",
+        "decision_base_url": dec.get("base_url", "https://openrouter.ai/api/v1"),
+        "decision_api_key": dec.get("api_key", ""),
+        "decision_model": dec.get("model", "typesafe/jev-1.14"),
+        "decision_min_confidence": dec.get("min_confidence", 0.0),
+        "decision_box_min_confidence": dec.get("box_min_confidence", 0.5),
+        "decision_existence_threshold": dec.get("existence_threshold", 0.5),
+        "decision_timeout": dec.get("timeout", 90.0),
+        "decision_retries": dec.get("retries", 3),
+    }
+    if mode == "decisions":
+        return {
+            "use_external_api": False,
+            "ext_api_url": "",
+            "ext_api_key": "",
+            "ext_model_name": "",
+            "local_port": local.get("port", 8080),
+            **decision_keys,
+        }
     if mode == "external":
         return {
             "use_external_api": True,
@@ -233,6 +265,7 @@ def endpoint_config() -> Dict[str, Any]:
             "ext_api_key": ext.get("api_key", ""),
             "ext_model_name": ext.get("model", ""),
             "local_port": local.get("port", 8080),
+            **{**decision_keys, "use_decision_model": False},
         }
     # Local mode: prefer the live manager (resolve_endpoint does this too), but
     # surface the configured port as a fallback.
@@ -242,6 +275,7 @@ def endpoint_config() -> Dict[str, Any]:
         "ext_api_key": "",
         "ext_model_name": "",
         "local_port": local.get("port", 8080),
+        **{**decision_keys, "use_decision_model": False},
     }
 
 

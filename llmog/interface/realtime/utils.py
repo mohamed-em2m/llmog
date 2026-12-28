@@ -63,6 +63,7 @@ def run_vlm_detect(
     model_name: str,
     prep_config: dict,
     pipeline_params: dict = None,
+    decision_config: dict = None,
     free_detection: bool = False,
 ) -> Tuple[List[Any], str]:
     """
@@ -82,6 +83,7 @@ def run_vlm_detect(
         detector_temperature=pipeline_params.get("detector_temperature", 0.9),
         detector_max_tokens=pipeline_params.get("detector_max_tokens", 4096),
         preprocessing_config=prep_config,
+        decision_config=decision_config,
     )
 
     # Perf: avoid re-encoding at full 4K every frame – downscale >1280 before JPEG

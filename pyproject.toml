@@ -92,6 +92,7 @@ include = [
     "interface*",
     "detection_viewer*",
     "api*",
+    "decisions*",
 ]
 exclude = ["*.egg-info"]
 

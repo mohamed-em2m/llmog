@@ -208,8 +208,24 @@ export function RealtimePage() {
     return dataUrlToBlob(canvas.toDataURL("image/jpeg", 0.85));
   };
 
+  const decisionConfigError = (): string | null => {
+    if (settings?.endpoint_mode !== "decisions" || !category) return null;
+    if (category.strategy === "free") {
+      return "Decision models require explicit categories in Strict or Hybrid mode; Free mode is not supported.";
+    }
+    if (!category.classes.trim()) {
+      return "Decision models require at least one explicit category.";
+    }
+    return null;
+  };
+
   const startCamera = async () => {
     if (!rt || !category) return;
+    const decisionError = decisionConfigError();
+    if (decisionError) {
+      toast(decisionError, "error");
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -291,6 +307,11 @@ export function RealtimePage() {
 
   const startVideo = async () => {
     if (!videoFile || !category || !rt) return;
+    const decisionError = decisionConfigError();
+    if (decisionError) {
+      toast(decisionError, "error");
+      return;
+    }
     setVideoBusy(true);
     setVideoJob(null);
     try {

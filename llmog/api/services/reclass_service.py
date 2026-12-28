@@ -83,11 +83,18 @@ def _process_one_image(kwargs: Dict[str, Any]) -> Any:
 
 def _build_client(
     endpoint: Dict[str, Any], max_workers: int
-) -> Tuple[Any, str, int]:
+) -> Tuple[Any, str, int, Any]:
     """Create an OpenAI-compatible client using the shared web endpoint."""
     import httpx
     from openai import OpenAI
     from interface.state import state as app_state
+
+    if endpoint.get("use_decision_model"):
+        from decisions import DecisionClassifier
+
+        classifier = DecisionClassifier.from_config(endpoint)
+        workers = max(1, min(int(max_workers or 1), 16))
+        return None, classifier.model, workers, classifier
 
     if endpoint.get("use_external_api"):
         api_url = str(endpoint.get("ext_api_url") or "")
@@ -122,7 +129,7 @@ def _build_client(
         ),
     )
     client = OpenAI(base_url=api_url, api_key=api_key, http_client=http_client)
-    return client, model_name, workers
+    return client, model_name, workers, None
 
 
 def _failure_count(snapshot: Dict[str, Any]) -> int:
@@ -197,6 +204,7 @@ def run_reclass_job(job: Any) -> None:
     error: Optional[str] = None
     total = 0
     client = None
+    decision_classifier = None
     zip_file: Optional[Path] = None
     started_at = time.time()
 
@@ -328,10 +336,27 @@ def run_reclass_job(job: Any) -> None:
             },
         )
 
-        client, model_name, max_workers = _build_client(
+        _endpoint = request.get("_endpoint") or {}
+        if _endpoint.get("use_decision_model"):
+            if class_mode == "free":
+                raise ValueError(
+                    "Decision models are closed-set only: use strict/hybrid with "
+                    "a populated class map."
+                )
+            if not class_map:
+                raise ValueError(
+                    "Decision models require known classes: populate the class map "
+                    "via data.yaml or --categories."
+                )
+        built = _build_client(
             request.get("_endpoint") or {},
             int(request.get("max_workers", 1) or 1),
         )
+        if len(built) == 3:
+            client, model_name, max_workers = built
+            decision_classifier = None
+        else:
+            client, model_name, max_workers, decision_classifier = built
 
         failure_tracker = FailureTracker(
             int(request.get("max_consecutive_failures", 20) or 20)
@@ -368,26 +393,17 @@ def run_reclass_job(job: Any) -> None:
                 "batches_done": ctx["batches_done"],
                 "class_mode": class_mode,
                 "class_definitions": effective_definitions,
-                "none_labels": str(
-                    request.get("none_labels") or DEFAULT_NONE_LABELS
-                ),
+                "none_labels": str(request.get("none_labels") or DEFAULT_NONE_LABELS),
                 "drop_none": bool(request.get("drop_none", True)),
                 "failure_tracker": failure_tracker,
-                "abort_on_server_down": bool(
-                    request.get("abort_on_server_down", True)
-                ),
+                "abort_on_server_down": bool(request.get("abort_on_server_down", True)),
                 "min_box_size": int(request.get("min_box_size", 0) or 0),
-                "small_box_action": str(
-                    request.get("small_box_action") or "keep"
-                ),
-                "drop_small_images": bool(
-                    request.get("drop_small_images", True)
-                ),
-                "crop_padding_pct": float(
-                    request.get("crop_padding_pct", 0.0) or 0.0
-                ),
+                "small_box_action": str(request.get("small_box_action") or "keep"),
+                "drop_small_images": bool(request.get("drop_small_images", True)),
+                "crop_padding_pct": float(request.get("crop_padding_pct", 0.0) or 0.0),
                 "recls_context": str(request.get("recls_context") or "crop"),
                 "crop_resize_ratio": request.get("crop_resize_ratio"),
+                "decision_classifier": decision_classifier,
             }
             try:
                 _process_one_image(kwargs)
@@ -411,7 +427,10 @@ def run_reclass_job(job: Any) -> None:
         ) -> None:
             snap, cm = _snapshot()
             file_name = ""
-            if state_name == "done" and (task["out_dir"] / f"{task['stem']}.txt").is_file():
+            if (
+                state_name == "done"
+                and (task["out_dir"] / f"{task['stem']}.txt").is_file()
+            ):
                 file_name = _relative_file(task)
             done_count = int(snap.get("images_done", 0) or 0)
             detail = f" — {err}" if err else ""
@@ -439,9 +458,7 @@ def run_reclass_job(job: Any) -> None:
             if not cm:
                 return
             try:
-                save_updated_yaml(
-                    str(work_yaml), str(output_folder), yaml_data, cm
-                )
+                save_updated_yaml(str(work_yaml), str(output_folder), yaml_data, cm)
             except Exception as exc:
                 aa_logger.warning(f"Failed to save intermediate data.yaml: {exc}")
 
@@ -523,13 +540,13 @@ def run_reclass_job(job: Any) -> None:
         else:
             status = "done"
             succeeded = max(0, done_count - _failure_count(snap))
-            message = f"Reclassification complete — {succeeded}/{total} images succeeded"
+            message = (
+                f"Reclassification complete — {succeeded}/{total} images succeeded"
+            )
 
         # Persist the updated class map without ever touching the source yaml.
         if cm:
-            save_updated_yaml(
-                str(work_yaml), str(output_folder), yaml_data, cm
-            )
+            save_updated_yaml(str(work_yaml), str(output_folder), yaml_data, cm)
         else:
             shutil.copy2(work_yaml, output_folder / "data.yaml")
 
@@ -555,6 +572,11 @@ def run_reclass_job(job: Any) -> None:
         if client is not None:
             try:
                 client.close()
+            except Exception:
+                pass
+        if decision_classifier is not None:
+            try:
+                decision_classifier.close()
             except Exception:
                 pass
 

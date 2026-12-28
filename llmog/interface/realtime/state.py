@@ -42,6 +42,7 @@ def get_pipeline(
     detector_temperature: float = 0.9,
     detector_max_tokens: int = 4096,
     preprocessing_config: Optional[dict] = None,
+    decision_config: Optional[dict] = None,
 ) -> ObjectDetectionPipeline:
     key = (
         base_url,
@@ -50,19 +51,33 @@ def get_pipeline(
         detector_temperature,
         detector_max_tokens,
         str(preprocessing_config),
+        str(sorted((decision_config or {}).items())) if decision_config else "",
     )
     with _client_cache_lock:
         pipeline = _client_cache.get(key)
         if pipeline is None:
-            client = OpenAI(base_url=base_url, api_key=api_key)
-            pipeline = ObjectDetectionPipeline(
-                client=client,
-                detector_model=model_name,
-                judge_model=model_name,
-                detector_temperature=detector_temperature,
-                detector_max_tokens=detector_max_tokens,
-                preprocessing_config=preprocessing_config or {},
-            )
+            if decision_config:
+                from decisions import DecisionClassifier
+
+                classifier = DecisionClassifier.from_config(decision_config)
+                pipeline = ObjectDetectionPipeline(
+                    detector_model=classifier.model,
+                    judge_model=classifier.model,
+                    detector_temperature=detector_temperature,
+                    detector_max_tokens=detector_max_tokens,
+                    preprocessing_config=preprocessing_config or {},
+                    decision_classifier=classifier,
+                )
+            else:
+                client = OpenAI(base_url=base_url, api_key=api_key)
+                pipeline = ObjectDetectionPipeline(
+                    client=client,
+                    detector_model=model_name,
+                    judge_model=model_name,
+                    detector_temperature=detector_temperature,
+                    detector_max_tokens=detector_max_tokens,
+                    preprocessing_config=preprocessing_config or {},
+                )
             _client_cache[key] = pipeline
         return pipeline
 

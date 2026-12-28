@@ -191,6 +191,49 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--classification_temperature", type=float, default=0.2)
     p.add_argument("--classification_max_tokens", type=int, default=1024)
 
+    # --- Decision models (OpenRouter Decisions API) -------------------------
+    p.add_argument(
+        "--use_decision_model",
+        action="store_true",
+        help="Use a decision model (OpenRouter Decisions API, e.g. typesafe/jev-1.14) "
+        "for classification and detection instead of a chat VLM.",
+    )
+    p.add_argument(
+        "--decision_base_url",
+        default="https://openrouter.ai/api/v1",
+        help="Decisions API base URL (OpenRouter default).",
+    )
+    p.add_argument(
+        "--decision_api_key",
+        default=None,
+        help="Decisions API key; falls back to OPENROUTER_API_KEY.",
+    )
+    p.add_argument(
+        "--decision_model",
+        default="typesafe/jev-1.14",
+        help="Decision model id; box detection requires typesafe/jev-1.14.",
+    )
+    p.add_argument(
+        "--decision_min_confidence",
+        type=float,
+        default=0.0,
+        help="Minimum classification probability (0-100) for multi/top-k.",
+    )
+    p.add_argument(
+        "--decision_box_min_confidence",
+        type=float,
+        default=0.5,
+        help="Minimum Box answer confidence (0-1) for decision detection.",
+    )
+    p.add_argument(
+        "--decision_existence_threshold",
+        type=float,
+        default=0.5,
+        help="Minimum Noul existence probability (0-1) for decision detection.",
+    )
+    p.add_argument("--decision_timeout", type=float, default=90.0)
+    p.add_argument("--decision_retries", type=int, default=3)
+
     # --- Output ------------------------------------------------------------
     p.add_argument(
         "--output_folder",

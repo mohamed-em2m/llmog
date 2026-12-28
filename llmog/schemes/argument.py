@@ -53,6 +53,23 @@ class PipelineConfig(BaseModel):
     classification_temperature: float = 0.2
     classification_max_tokens: int = 1024
 
+    # --- Decision models (OpenRouter Decisions API, e.g. Jev) ---------------
+    # When enabled, classification and detection use typed decisions
+    # (Choice / Noul / Box) instead of a chat VLM.
+    use_decision_model: bool = False
+    decision_base_url: str = "https://openrouter.ai/api/v1"
+    # Falls back to OPENROUTER_API_KEY when empty.
+    decision_api_key: Optional[str] = None
+    decision_model: str = "typesafe/jev-1.14"
+    # Minimum classification probability (0-100 scale) for multi/top-k.
+    decision_min_confidence: float = 0.0
+    # Box answer confidence threshold (0-1).
+    decision_box_min_confidence: float = 0.5
+    # Noul existence probability threshold (0-1) for detections.
+    decision_existence_threshold: float = 0.5
+    decision_timeout: float = 90.0
+    decision_retries: int = 3
+
     # --- Output ------------------------------------------------------------
     output_folder: str = "./detection_results"
     inplace_saving: bool = False
@@ -326,6 +343,43 @@ class PipelineConfig(BaseModel):
     def _check_consecutive_failures(cls, v: int) -> int:
         if v < 1:
             raise ValueError("--max_consecutive_failures must be >= 1")
+        return v
+
+    @model_validator(mode="after")
+    def _check_decision_backend_conflicts(self) -> "PipelineConfig":
+        if self.use_decision_model and self.use_batch_api:
+            raise ValueError(
+                "--use_decision_model cannot be combined with --use_batch_api: "
+                "the OpenRouter Decisions API has no Batch API equivalent."
+            )
+        return self
+
+    @field_validator("decision_min_confidence")
+    @classmethod
+    def _check_decision_min_confidence(cls, v: float) -> float:
+        if not 0.0 <= v <= 100.0:
+            raise ValueError("--decision_min_confidence must be between 0 and 100")
+        return v
+
+    @field_validator("decision_box_min_confidence", "decision_existence_threshold")
+    @classmethod
+    def _check_decision_probability(cls, v: float) -> float:
+        if not 0.0 <= v <= 1.0:
+            raise ValueError("decision probability thresholds must be between 0 and 1")
+        return v
+
+    @field_validator("decision_timeout")
+    @classmethod
+    def _check_decision_timeout(cls, v: float) -> float:
+        if v <= 0:
+            raise ValueError("--decision_timeout must be > 0")
+        return v
+
+    @field_validator("decision_retries")
+    @classmethod
+    def _check_decision_retries(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("--decision_retries must be >= 1")
         return v
 
     @field_validator("min_box_size")

@@ -107,6 +107,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--classification_temperature", type=float, default=0.2)
     p.add_argument("--classification_max_tokens", type=int, default=1024)
     p.add_argument("--api_retries", type=int, default=3)
+    p.add_argument("--use_decision_model", action="store_true")
+    p.add_argument("--decision_base_url", default="https://openrouter.ai/api/v1")
+    p.add_argument("--decision_api_key", default=None)
+    p.add_argument("--decision_model", default="typesafe/jev-1.14")
+    p.add_argument("--decision_min_confidence", type=float, default=0.0)
+    p.add_argument("--decision_box_min_confidence", type=float, default=0.5)
+    p.add_argument("--decision_existence_threshold", type=float, default=0.5)
+    p.add_argument("--decision_timeout", type=float, default=90.0)
+    p.add_argument("--decision_retries", type=int, default=3)
     return p
 
 
@@ -182,6 +191,20 @@ def main(args: Any = None) -> None:
     if class_mode == "strict" and not categories:
         print("ERROR: strict class_mode requires --categories.", file=sys.stderr)
         sys.exit(1)
+    use_decision = bool(cfg.get("use_decision_model", False))
+    if use_decision:
+        if "free" in class_mode.lower():
+            print(
+                "ERROR: decision models are closed-set only: class_mode='free' is not supported.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if not categories:
+            print(
+                "ERROR: decision models require --categories (closed-set classification).",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
     classification_mode = str(cfg.get("classification_mode") or "single")
     top_k = int(cfg.get("top_k") or 3)
@@ -252,20 +275,32 @@ def main(args: Any = None) -> None:
         return
 
     # --- Model client -------------------------------------------------------
-    try:
-        from auto_annotation.server_init import build_client
-    except Exception as exc:
-        print(f"ERROR: could not load server backend: {exc}", file=sys.stderr)
-        sys.exit(1)
-
+    decision_classifier = None
     model_name = str(cfg.get("model") or "local-model")
-    try:
-        client, manager = build_client(
-            args if not isinstance(args, dict) else _ns_from_cfg(cfg)
-        )
-    except Exception as exc:
-        print(f"ERROR: failed to initialize server/client: {exc}", file=sys.stderr)
-        sys.exit(1)
+    if use_decision:
+        from decisions import DecisionClassifier
+
+        try:
+            decision_classifier = DecisionClassifier.from_config(cfg)
+            model_name = decision_classifier.model
+        except Exception as exc:
+            print(f"ERROR: failed to initialize decision model: {exc}", file=sys.stderr)
+            sys.exit(1)
+        client, manager = None, None
+    else:
+        try:
+            from auto_annotation.server_init import build_client
+        except Exception as exc:
+            print(f"ERROR: could not load server backend: {exc}", file=sys.stderr)
+            sys.exit(1)
+
+        try:
+            client, manager = build_client(
+                args if not isinstance(args, dict) else _ns_from_cfg(cfg)
+            )
+        except Exception as exc:
+            print(f"ERROR: failed to initialize server/client: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     temperature = float(cfg.get("classification_temperature", 0.2))
     max_tokens = int(cfg.get("classification_max_tokens", 1024))
@@ -276,18 +311,29 @@ def main(args: Any = None) -> None:
 
     def _run_one(image_path: Path) -> Dict[str, Any]:
         try:
-            preds = classify_single_image(
-                image_path,
-                client,
-                model_name,
-                prompt,
-                classification_mode=classification_mode,
-                top_k=top_k,
-                multi_threshold=multi_threshold,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                retries=retries,
-            )
+            if decision_classifier is not None:
+                preds = decision_classifier.classify(
+                    image_path,
+                    categories,
+                    class_definitions=class_definitions,
+                    class_mode=class_mode,
+                    classification_mode=classification_mode,
+                    top_k=top_k,
+                    multi_threshold=multi_threshold,
+                )
+            else:
+                preds = classify_single_image(
+                    image_path,
+                    client,
+                    model_name,
+                    prompt,
+                    classification_mode=classification_mode,
+                    top_k=top_k,
+                    multi_threshold=multi_threshold,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    retries=retries,
+                )
             best = preds[0]
             return {
                 "path": image_path,
@@ -352,6 +398,8 @@ def main(args: Any = None) -> None:
                 f"{res['row']['predicted_class']} ({res['row']['confidence']})"
             )
     finally:
+        if decision_classifier is not None:
+            decision_classifier.close()
         try:
             if manager is not None:
                 manager.stop_llama_server()

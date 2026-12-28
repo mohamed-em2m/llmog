@@ -329,6 +329,7 @@ def _runner_args(
         "write_yolo_labels": bool(request.get("write_yolo_labels")),
         "category_strategy": request.get("category_strategy", "free"),
         "event_callback": callback,
+        "decision_config": endpoint if endpoint.get("use_decision_model") else None,
     }
     args.update(_prep_kwargs(prep))
     return args
@@ -422,9 +423,7 @@ def _schedule_next_locked() -> None:
         return
 
 
-def _resolve_batch_paths(
-    request: Dict[str, Any], image_ids: List[str]
-) -> List[str]:
+def _resolve_batch_paths(request: Dict[str, Any], image_ids: List[str]) -> List[str]:
     folder_path = str(request.get("folder_path") or "").strip()
     dataset_id = str(request.get("dataset_id") or "").strip()
     if image_ids and (folder_path or dataset_id):
@@ -618,7 +617,9 @@ def _reclass_zip(folder: Path, meta: Dict[str, Any]) -> Optional[Path]:
         candidate = Path(str(raw))
         if candidate.is_file():
             return candidate
-    run_id = folder.name[len("run_") :] if folder.name.startswith("run_") else folder.name
+    run_id = (
+        folder.name[len("run_") :] if folder.name.startswith("run_") else folder.name
+    )
     candidate = folder.parent / f"reclass_results_{run_id}.zip"
     return candidate if candidate.is_file() else None
 
@@ -626,7 +627,9 @@ def _reclass_zip(folder: Path, meta: Dict[str, Any]) -> Optional[Path]:
 def _disk_reclass_snapshot(
     folder: Path, meta: Dict[str, Any], *, full: bool
 ) -> Dict[str, Any]:
-    run_id = folder.name[len("run_") :] if folder.name.startswith("run_") else folder.name
+    run_id = (
+        folder.name[len("run_") :] if folder.name.startswith("run_") else folder.name
+    )
     stats = meta.get("stats") if isinstance(meta.get("stats"), dict) else {}
     class_map = meta.get("class_map") if isinstance(meta.get("class_map"), dict) else {}
     files = meta.get("files") if isinstance(meta.get("files"), list) else []
@@ -640,7 +643,8 @@ def _disk_reclass_snapshot(
         "batch_id": run_id,
         "task": "reclassification",
         "status": status,
-        "message": meta.get("message") or "Completed reclassification run loaded from disk.",
+        "message": meta.get("message")
+        or "Completed reclassification run loaded from disk.",
         "label": meta.get("label") or "",
         "total": total,
         "planned": total,
@@ -775,12 +779,9 @@ def list_runs(limit: int = 40) -> List[Dict[str, Any]]:
                         "done": len(stems),
                         "failed": 0,
                         "running": 0,
-                        "zip_available": any(
-                            folder.parent.glob("batch_results_*.zip")
-                        ),
+                        "zip_available": any(folder.parent.glob("batch_results_*.zip")),
                         "zip_filename": f"batch_{run_id}.zip",
-                        "started_at": meta.get("created_at")
-                        or folder.stat().st_mtime,
+                        "started_at": meta.get("created_at") or folder.stat().st_mtime,
                         "finished_at": folder.stat().st_mtime,
                         "source": "disk",
                     }

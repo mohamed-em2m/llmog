@@ -687,6 +687,17 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
             "  pcb_defects      — short_circuit, missing_component, solder_bridge, broken_trace, scratch, misalignment\n"
         ),
     )
+    parser.add_argument("--use_decision_model", action="store_true")
+    parser.add_argument(
+        "--decision_base_url", type=str, default="https://openrouter.ai/api/v1"
+    )
+    parser.add_argument("--decision_api_key", type=str, default=None)
+    parser.add_argument("--decision_model", type=str, default="typesafe/jev-1.14")
+    parser.add_argument("--decision_min_confidence", type=float, default=0.0)
+    parser.add_argument("--decision_box_min_confidence", type=float, default=0.5)
+    parser.add_argument("--decision_existence_threshold", type=float, default=0.5)
+    parser.add_argument("--decision_timeout", type=float, default=90.0)
+    parser.add_argument("--decision_retries", type=int, default=3)
 
 
 def build_parser() -> argparse.ArgumentParser:

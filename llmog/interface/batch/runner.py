@@ -155,6 +155,7 @@ def run_batch_detection_gui(
     write_yolo_labels: bool = False,
     category_strategy: str = "strict",
     event_callback: Optional[Any] = None,
+    decision_config: Optional[Dict[str, Any]] = None,
 ):
     """Run the detector/judge pipeline across uploaded images.
 
@@ -217,6 +218,17 @@ def run_batch_detection_gui(
             + f"\n\nDomain focus: The images are from a '{domain_hint}' setting. "
             f"Prioritize objects commonly found and relevant in this setting."
         ).strip()
+
+    if decision_config and ("free" in mode_norm or "*" in categories):
+        yield (
+            _sth(
+                "Decision-model detection requires explicit categories in Strict or Hybrid mode; open-world '*' is not supported.",
+                state="error",
+            ),
+            _render_progress_bar(0),
+            *_empty_yield,
+        )
+        return
 
     raw_list: List[Any]
     if isinstance(image_files, (str, Path)):
@@ -294,7 +306,24 @@ def run_batch_detection_gui(
 
     concurrency = max(1, int(concurrency or DEFAULT_CONCURRENCY))
 
-    if use_external_api:
+    decision_classifier = None
+    client = None
+    if decision_config:
+        from decisions import DecisionClassifier
+
+        try:
+            decision_classifier = DecisionClassifier.from_config(decision_config)
+            model_name = decision_classifier.model
+        except Exception as e:
+            yield (
+                _sth(f"Failed to initialize decision model: {e}", state="error"),
+                _render_progress_bar(0, "Error"),
+                *_empty_yield,
+            )
+            return
+        if "gemini" in (decision_config or {}).get("decision_model", "").lower():
+            concurrency = min(concurrency, 2)
+    elif use_external_api:
         api_url, api_key, model_name = ext_api_url, ext_api_key, ext_model_name
         if not api_key or api_key == "your-key":
             yield (
@@ -323,21 +352,22 @@ def run_batch_detection_gui(
     if "gemini" in (model_name or "").lower() and concurrency > 2:
         concurrency = 2
 
-    try:
-        http_client = httpx.Client(
-            timeout=httpx.Timeout(None),
-            limits=httpx.Limits(
-                max_connections=concurrency, max_keepalive_connections=concurrency
-            ),
-        )
-        client = OpenAI(base_url=api_url, api_key=api_key, http_client=http_client)
-    except Exception as e:
-        yield (
-            _sth(f"Failed to initialize API client: {e}", state="error"),
-            _render_progress_bar(0, "Error"),
-            *_empty_yield,
-        )
-        return
+    if decision_classifier is None:
+        try:
+            http_client = httpx.Client(
+                timeout=httpx.Timeout(None),
+                limits=httpx.Limits(
+                    max_connections=concurrency, max_keepalive_connections=concurrency
+                ),
+            )
+            client = OpenAI(base_url=api_url, api_key=api_key, http_client=http_client)
+        except Exception as e:
+            yield (
+                _sth(f"Failed to initialize API client: {e}", state="error"),
+                _render_progress_bar(0, "Error"),
+                *_empty_yield,
+            )
+            return
 
     batch_id = str(int(time.time()))
     batch_logger = logging.getLogger(f"detection_pipeline.batch_{batch_id}")
@@ -488,6 +518,7 @@ def run_batch_detection_gui(
                 detector_top_p=0.95,
                 judge_temperature=judge_temp,
                 preprocessing_config=prep_config,
+                decision_classifier=decision_classifier,
             )
 
             best, _history = pipeline.run(
@@ -558,6 +589,11 @@ def run_batch_detection_gui(
         except Exception as e:
             q.put(("error", str(e), traceback.format_exc()))
         finally:
+            if decision_classifier is not None:
+                try:
+                    decision_classifier.close()
+                except Exception:
+                    pass
             worker_done.set()
 
     threading.Thread(target=worker, daemon=True).start()

@@ -277,6 +277,70 @@ def test_pipeline_execution_tiled():
             output_dir=str(tmp_path / "output_tiled"),
         )
 
+        # Single-round mode intentionally skips the judge LLM call.
+        assert best["score"] == 0
+        assert len(history) == 1
+        assert history[0].feedback == "Judge skipped (single round mode)."
+        assert len(best["detections"]) >= 1
+
+
+def test_pipeline_execution_tiled_with_judge():
+    """Test tiled detection still reaches the judge when multiple rounds are enabled."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        img_file = tmp_path / "test_tiled.jpg"
+        img = Image.new("RGB", (1000, 1000), color=(200, 200, 200))
+        img.save(img_file)
+
+        mock_client = MagicMock()
+
+        tile_resp = MagicMock(
+            choices=[
+                MagicMock(
+                    message=MagicMock(
+                        content='<answer>[{"label": "dog", "bbox_2d": [100, 100, 200, 200]}]</answer>'
+                    )
+                )
+            ]
+        )
+        judge_resp = MagicMock(
+            choices=[
+                MagicMock(
+                    message=MagicMock(
+                        content="<score>10</score><feedback>Flawless detection</feedback><actions>NONE</actions>"
+                    )
+                )
+            ]
+        )
+
+        def mock_create(**kwargs):
+            if kwargs.get("model") == "test-judge":
+                return judge_resp
+            return tile_resp
+
+        mock_client.chat.completions.create.side_effect = mock_create
+
+        pipeline = ObjectDetectionPipeline(
+            client=mock_client,
+            detector_model="test-detector",
+            judge_model="test-judge",
+            max_rounds=2,
+            score_threshold=8,
+            preprocessing_config={
+                "tiling_enabled": True,
+                "tile_size": 512,
+                "tile_overlap": 0.1,
+            },
+        )
+
+        best, history = pipeline.run(
+            image_path=str(img_file),
+            categories=["dog"],
+            category_definitions="- dog: canine",
+            show_plot=False,
+            output_dir=str(tmp_path / "output_tiled_judged"),
+        )
+
         assert best["score"] == 10
         assert len(history) == 1
         assert len(best["detections"]) >= 1

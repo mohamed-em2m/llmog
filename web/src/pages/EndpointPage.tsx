@@ -24,7 +24,12 @@ import {
   testEndpoint,
   withToken,
 } from "../lib/api";
-import type { LocalServerSettings, ServerStatus } from "../lib/types";
+import type {
+  DecisionsSettings,
+  EndpointMode,
+  LocalServerSettings,
+  ServerStatus,
+} from "../lib/types";
 import {
   Badge,
   Button,
@@ -56,8 +61,9 @@ const BACKENDS = [
 
 export function EndpointPage() {
   const { settings, meta, updateSettings, toast } = useApp();
-  const [mode, setMode] = useState<"local" | "external">(settings?.endpoint_mode || "local");
+  const [mode, setMode] = useState<EndpointMode>(settings?.endpoint_mode || "local");
   const [external, setExternal] = useState(settings?.external);
+  const [decisions, setDecisions] = useState<DecisionsSettings | undefined>(settings?.decisions);
   const [local, setLocal] = useState<LocalServerSettings | undefined>(settings?.local);
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [logs, setLogs] = useState("");
@@ -70,6 +76,7 @@ export function EndpointPage() {
     message: string;
     models?: string[];
     model_available?: boolean;
+    box_support?: boolean;
   } | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
   const eventsStopRef = useRef<(() => void) | null>(null);
@@ -80,6 +87,7 @@ export function EndpointPage() {
     if (!settings) return;
     setMode(settings.endpoint_mode);
     setExternal(settings.external);
+    setDecisions(settings.decisions);
     setLocal(settings.local);
   }, [settings]);
 
@@ -108,6 +116,7 @@ export function EndpointPage() {
       await updateSettings({
         endpoint_mode: mode,
         external: external,
+        decisions: decisions,
         local: local as LocalServerSettings,
       });
       toast("Endpoint settings saved.", "success");
@@ -119,6 +128,25 @@ export function EndpointPage() {
   };
 
   const runTest = async () => {
+    if (mode === "decisions") {
+      if (!decisions) return;
+      setTesting(true);
+      setTestResult(null);
+      try {
+        const result = await testEndpoint(
+          decisions.base_url,
+          decisions.api_key,
+          decisions.model,
+          "decisions",
+        );
+        setTestResult(result);
+      } catch (err) {
+        setTestResult({ ok: false, message: err instanceof Error ? err.message : "Test failed." });
+      } finally {
+        setTesting(false);
+      }
+      return;
+    }
     if (!external) return;
     setTesting(true);
     setTestResult(null);
@@ -205,13 +233,15 @@ export function EndpointPage() {
         icon={<SlidersHorizontal size={19} />}
         title="Model & Endpoint"
         subtitle={
-          mode === "external"
-            ? `External API · ${external?.model || "no model"} @ ${external?.url || "no URL"}`
-            : `Local server · ${local?.backend || "llama.cpp"} · port ${local?.port ?? 8080}`
+          mode === "decisions"
+            ? `Decisions API · ${decisions?.model || "no model"} @ ${decisions?.base_url || "no URL"}`
+            : mode === "external"
+              ? `External API · ${external?.model || "no model"} @ ${external?.url || "no URL"}`
+              : `Local server · ${local?.backend || "llama.cpp"} · port ${local?.port ?? 8080}`
         }
         actions={
           <>
-            {mode === "external" ? (
+            {mode === "external" || mode === "decisions" ? (
               <Button variant="ghost" onClick={runTest} loading={testing}>
                 <Zap size={15} /> Test connection
               </Button>
@@ -238,20 +268,149 @@ export function EndpointPage() {
             <CardHeader
               icon={<Globe size={18} />}
               title="Inference endpoint"
-              subtitle="Choose a local VLM server or any OpenAI-compatible API."
+              subtitle="Choose a local VLM server, an OpenAI-compatible API, or the OpenRouter Decisions API."
             />
             <div className="mt-4">
               <Segmented
                 value={mode}
-                onChange={(next) => setMode(next)}
+                onChange={(next) => setMode(next as EndpointMode)}
                 options={[
                   { value: "local", label: "Local server" },
                   { value: "external", label: "External API" },
+                  { value: "decisions", label: "Decisions API" },
                 ]}
               />
             </div>
 
-            {mode === "external" ? (
+            {mode === "decisions" ? (
+              <div className="mt-4 flex flex-col gap-3">
+                <div className="text-xs" style={{ color: "var(--muted)" }}>
+                  Typed decision models (Choice / Noul / Box) for closed-set classification and
+                  Jev Box detection. Single-pass: the detector/judge loop is not used.
+                </div>
+                <Field label="Decisions base URL" hint="OpenRouter default: https://openrouter.ai/api/v1">
+                  <TextInput
+                    value={decisions?.base_url || ""}
+                    placeholder="https://openrouter.ai/api/v1"
+                    onChange={(e) =>
+                      setDecisions((prev) => ({
+                        ...(prev || {
+                          base_url: "",
+                          api_key: "",
+                          model: "",
+                          min_confidence: 0,
+                          box_min_confidence: 0.5,
+                          existence_threshold: 0.5,
+                          timeout: 90,
+                          retries: 3,
+                        }),
+                        base_url: e.target.value,
+                      }))
+                    }
+                  />
+                </Field>
+                <Field label="OpenRouter API key" hint="Falls back to OPENROUTER_API_KEY when empty; masked on reload.">
+                  <TextInput
+                    type="password"
+                    value={decisions?.api_key || ""}
+                    placeholder="sk-or-…"
+                    onChange={(e) =>
+                      setDecisions((prev) => ({
+                        ...(prev || {
+                          base_url: "https://openrouter.ai/api/v1",
+                          api_key: "",
+                          model: "",
+                          min_confidence: 0,
+                          box_min_confidence: 0.5,
+                          existence_threshold: 0.5,
+                          timeout: 90,
+                          retries: 3,
+                        }),
+                        api_key: e.target.value,
+                      }))
+                    }
+                  />
+                </Field>
+                <Field label="Decision model" hint="Box detection requires typesafe/jev-1.14 (or ~typesafe/jev-latest).">
+                  <TextInput
+                    value={decisions?.model || ""}
+                    placeholder="typesafe/jev-1.14"
+                    onChange={(e) =>
+                      setDecisions((prev) => ({
+                        ...(prev || {
+                          base_url: "https://openrouter.ai/api/v1",
+                          api_key: "",
+                          model: "",
+                          min_confidence: 0,
+                          box_min_confidence: 0.5,
+                          existence_threshold: 0.5,
+                          timeout: 90,
+                          retries: 3,
+                        }),
+                        model: e.target.value,
+                      }))
+                    }
+                  />
+                </Field>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <Field label="Min class confidence (0–100)">
+                    <TextInput
+                      type="number"
+                      value={decisions?.min_confidence ?? 0}
+                      onChange={(e) =>
+                        setDecisions((prev) => ({ ...(prev as DecisionsSettings), min_confidence: Number(e.target.value) }))
+                      }
+                    />
+                  </Field>
+                  <Field label="Box confidence (0–1)">
+                    <TextInput
+                      type="number"
+                      step="0.05"
+                      value={decisions?.box_min_confidence ?? 0.5}
+                      onChange={(e) =>
+                        setDecisions((prev) => ({ ...(prev as DecisionsSettings), box_min_confidence: Number(e.target.value) }))
+                      }
+                    />
+                  </Field>
+                  <Field label="Existence threshold (0–1)">
+                    <TextInput
+                      type="number"
+                      step="0.05"
+                      value={decisions?.existence_threshold ?? 0.5}
+                      onChange={(e) =>
+                        setDecisions((prev) => ({ ...(prev as DecisionsSettings), existence_threshold: Number(e.target.value) }))
+                      }
+                    />
+                  </Field>
+                </div>
+                {testResult ? (
+                  <Badge tone={testResult.ok ? "ok" : "danger"}>
+                    {testResult.ok ? <CheckCircle2 size={12} /> : null}
+                    {testResult.message}
+                  </Badge>
+                ) : null}
+                {testResult?.ok && testResult.models?.length ? (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: "var(--muted)" }}>
+                    <span>Decision models:</span>
+                    {testResult.models.slice(0, 8).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() =>
+                          setDecisions((prev) => ({ ...(prev as DecisionsSettings), model: m }))
+                        }
+                        className="rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition-colors hover:border-[var(--accent)]"
+                        style={{ borderColor: "var(--border)", background: "var(--surface-2)", color: "var(--text)" }}
+                        title="Click to use this model"
+                      >
+                        {m}
+                      </button>
+                    ))}
+                    {testResult.models.length > 8 ? <span>+{testResult.models.length - 8} more</span> : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : mode === "external" ? (
               <div className="mt-4 flex flex-col gap-3">
                 <Field label="Base URL" hint="Include /v1 if your provider expects it.">
                   <TextInput

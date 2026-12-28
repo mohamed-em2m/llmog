@@ -19,6 +19,7 @@ FastAPI (api.main:app)  ── serves web/dist + /api
    └── settings_store / config                           (persistence)
    ▼
 OpenAI-compatible VLM (local llama.cpp/vLLM or any external API)
+or OpenRouter Decisions API (decision models such as Jev, optional)
 ```
 
 Everything is served from **one origin**, so there is no CORS, no hard-coded
@@ -29,7 +30,7 @@ API, uploads, downloads, SSE and WebSocket.
 
 | Gradio tab | React route | Notes |
 | --- | --- | --- |
-| Model / Endpoint | `/endpoint` | Local server lifecycle, external API test, logs |
+| Model / Endpoint | `/endpoint` | Local server lifecycle, external API test, Decisions API endpoint, logs |
 | Batch Processing | `/batch` | Uploads, folder/archive and Kaggle/Hugging Face/Roboflow/path/URL dataset import, queued batches, categories, rounds, preprocessing, live grid (SSE), detail viewer, ZIP |
 | Draw & Recognize | `/draw` | Canvas drawing, crop classify (sequential / parallel / batched), YOLO output |
 | Prompts | `/prompts` | Detector/judge template overrides |
@@ -46,7 +47,8 @@ sync.
 * Python 3.12+ and [`uv`](https://docs.astral.sh/uv/)
 * Node.js 18+ (the setup script can download a portable Node 22 into `.tools/`)
 * `cloudflared` for the public tunnel (downloaded automatically into `.bin/`)
-* A running VLM: either the built-in local server or an OpenAI-compatible API
+* A running VLM: either the built-in local server or an OpenAI-compatible API;
+  or an OpenRouter API key for the optional Decisions API mode
 
 ## Setup
 
@@ -160,6 +162,26 @@ categories, pipeline, draw, realtime, preprocessing, prompts, and optionally
 dataset-provider tokens) live in `.web_data/web_settings.json`. Secrets are
 masked when read by the browser and treated as unchanged when a masked value is
 round-tripped.
+
+### Decisions API endpoint mode
+
+The **Model & Endpoint** page supports `endpoint_mode="decisions"` alongside
+`local` and `external`. In this mode the backend uses
+`llmog/decisions/` (`POST {decision_base_url}/decisions`) instead of an
+OpenAI-compatible chat endpoint for classification, region/crop
+reclassification, batch detection, realtime and Realtime Draw. Configure
+`base_url`, `api_key`, `model` (default `typesafe/jev-1.14`), `min_confidence`,
+`box_min_confidence`, `existence_threshold`, `timeout` and `retries`; the
+Test button calls `/api/settings/test-endpoint` with `mode="decisions"`, lists
+decisions+image models, and reports whether the selected model supports Box
+questions. `OPENROUTER_API_KEY` is used when no key is stored.
+
+Decisions mode is closed-set: Batch, Draw, Realtime and video requests reject
+`free` strategy and `*` / empty category lists and require explicit classes.
+Classification-only decision models can classify but fail clearly on Box-based
+detection; Box detection requires Jev 1.14+ (`typesafe/jev-1.14` or
+`~typesafe/jev-latest`). There is no Decisions Batch API. The Gradio console
+continues to expose only Local/External endpoints.
 
 Uploads are cached under `.web_data/uploads/<id>/` with the original filename,
 `thumb.jpg` and `meta.json` (hash, dimensions, source) so images can be

@@ -62,6 +62,7 @@ def _realtime_kwargs(
         "detector_temp": float(cfg.get("detector_temp", 0.9) or 0.9),
         "stream_mode": "Webcam Stream",
         "same_window_on": bool(cfg.get("same_window", False)),
+        "decision_config": endpoint if endpoint.get("use_decision_model") else None,
     }
     kwargs.update(_prep_kwargs(prep))
     return kwargs
@@ -89,6 +90,7 @@ async def realtime_stream(websocket: WebSocket) -> None:
     cfg: Dict[str, Any] = {}
     session = new_session_detector()
     session_ref = session
+    last_config_error: Optional[str] = None
     try:
         while True:
             message = await websocket.receive()
@@ -113,6 +115,26 @@ async def realtime_stream(websocket: WebSocket) -> None:
             if frame is None:
                 await websocket.send_json({"type": "error", "detail": "Bad frame"})
                 continue
+            endpoint = settings_store.endpoint_config()
+            decision_config = endpoint if endpoint.get("use_decision_model") else None
+            if decision_config:
+                from interface.realtime.handlers import (
+                    validate_decision_realtime_request,
+                )
+
+                config_error = validate_decision_realtime_request(
+                    cfg.get("strategy", "free"),
+                    cfg.get("categories", ""),
+                    decision_config,
+                )
+                if config_error:
+                    if config_error != last_config_error:
+                        await websocket.send_json(
+                            {"type": "error", "detail": config_error}
+                        )
+                        last_config_error = config_error
+                    continue
+                last_config_error = None
             try:
                 result = await asyncio.to_thread(
                     process_single_frame, **(_realtime_kwargs(frame, cfg, session_ref))
@@ -246,6 +268,7 @@ def _run_video_job(job: VideoJob, video_path: str, cfg: Dict[str, Any]) -> None:
             "detector_temp": float(cfg.get("detector_temp", 0.9) or 0.9),
             "tracker_algorithm": cfg.get("tracker", "ByteTrack"),
             "progress": progress,
+            "decision_config": endpoint if endpoint.get("use_decision_model") else None,
         }
         kwargs.update(_prep_kwargs(prep))
         gallery, last_payload, status = process_video_frames(**kwargs)
@@ -304,6 +327,17 @@ async def start_video(
         cfg = json.loads(config_json or "{}")
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid config JSON.")
+    endpoint = settings_store.endpoint_config()
+    if endpoint.get("use_decision_model"):
+        from interface.realtime.handlers import validate_decision_realtime_request
+
+        config_error = validate_decision_realtime_request(
+            cfg.get("strategy", "free"),
+            cfg.get("categories", ""),
+            endpoint,
+        )
+        if config_error:
+            raise HTTPException(status_code=400, detail=config_error)
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty video file.")

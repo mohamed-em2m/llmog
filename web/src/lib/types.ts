@@ -1,4 +1,4 @@
-export type EndpointMode = "local" | "external";
+export type EndpointMode = "local" | "external" | "decisions";
 export type CategoryStrategy = "strict" | "hybrid" | "free";
 
 export interface Preprocessing {
@@ -60,6 +60,17 @@ export interface ExternalSettings {
   url: string;
   api_key: string;
   model: string;
+}
+
+export interface DecisionsSettings {
+  base_url: string;
+  api_key: string;
+  model: string;
+  min_confidence: number;
+  box_min_confidence: number;
+  existence_threshold: number;
+  timeout: number;
+  retries: number;
 }
 
 export interface CategorySettings {
@@ -143,6 +154,7 @@ export interface DatasetProvidersMeta {
 export interface Settings {
   endpoint_mode: EndpointMode;
   external: ExternalSettings;
+  decisions: DecisionsSettings;
   local: LocalServerSettings;
   categories: CategorySettings;
   pipeline: PipelineSettings;

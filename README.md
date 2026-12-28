@@ -34,6 +34,8 @@ This project implements an iterative **Detector-Judge pipeline**: a VLM "detecto
 - **Relabel your existing YOLO datasets** — have a binary defect/no-defect dataset? `auto_label` walks every box, asks the VLM to classify each crop into a multi-class label, and writes back an updated `data.yaml` — turning 2-class datasets into rich multi-class ones.
 - **Scale to small, hard-to-see objects** — tiling, CLAHE contrast, denoising, sharpening, Set-of-Mark prompting, and crop-verify passes help the VLM find tiny defects that would otherwise be missed.
 - **Run on your own hardware** — spin up and manage local `llama-server` or `vLLM` instances directly from the CLI or the web UI; no cloud keys required.
+
+- **Optional typed Decisions backend** — use OpenRouter decision models (e.g. `typesafe/jev-1.14`) for closed-set classification and Box-based detection via `--use_decision_model` or the web console's Decisions endpoint mode, while keeping existing VLM/chat endpoints unchanged.
 - **Interact visually** — launch a Gradio web console to batch-test images, watch live per-round annotated results, tweak preprocessing, and download a `.zip` of everything.
 
 ### Common use cases
@@ -45,6 +47,7 @@ This project implements an iterative **Detector-Judge pipeline**: a VLM "detecto
 | Enrich a coarse binary defect dataset into fine-grained labels | `auto_label` |
 | Find small defects in industrial parts or microscopy images | `free_detection` + tiling, CLAHE, crop-verify |
 | Test Qwen-VL / vLLM vision backends without a GPU workstation | `external` mode pointing at any OpenAI-compatible URL |
+| Use a typed closed-set decision model (Jev) instead of a chat VLM | `--use_decision_model` (see `docs/usage.md`) or Decisions endpoint in the web console |
 
 ---
 
@@ -288,6 +291,34 @@ uv run llmog --task classify --input_folder imgs/ \
 | `--output_format` (`csv`/`yolo`/`both`) | `csv` → `predictions.csv`; `yolo` → YOLO-cls `.txt` files; `both` → both | `csv` |
 | `--classification_temperature` / `--classification_max_tokens` | Sampling temperature / max tokens for the classifier call | `0.2` / `1024` |
 | `-o`, `--output_folder` | Output directory | `./detection_results` |
+
+### Decisions API backend (optional)
+
+Decision models (for example `typesafe/jev-1.14`) answer typed questions
+(Choice/Noul/Box) instead of generating chat text. Enable the optional backend
+with `--use_decision_model`; existing VLM/chat paths are unchanged:
+
+```bash
+# Closed-set whole-image classification
+uv run llmog --task classify --use_decision_model \
+    -i img1.jpg -c "hole, stain, tear" --classification_mode top_k --top_k 3
+
+# Single-pass Box detection (Jev 1.14+ only)
+uv run llmog --task free_detection --use_decision_model \
+    -i image.jpg -c "crack, scratch"
+
+# Crop/region relabeling (auto_label, web Draw/Batch/Realtime)
+uv run llmog --task auto_label --use_decision_model \
+    --train_image imgs/ --train_label lbls/ --yaml_path data.yaml -o ./out
+```
+
+Set `--decision_api_key` (or `OPENROUTER_API_KEY`) and optionally
+`--decision_model`, `--decision_base_url`, `--decision_box_min_confidence`,
+`--decision_existence_threshold`, `--decision_min_confidence`,
+`--decision_timeout` and `--decision_retries`. Decision models are closed-set
+only (`class_mode=free` and open-world `*` are rejected), Box detection needs a
+Jev 1.14+ model, and `--use_batch_api` is incompatible (no Decisions Batch
+API). See [`docs/usage.md`](docs/usage.md) for details.
 
 ### 4. Launching the Web GUI
 
