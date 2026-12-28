@@ -378,6 +378,13 @@ def main(args=None) -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
+        if str(getattr(args, "class_mode", "strict") or "strict").lower() == "free":
+            print(
+                "ERROR: decision models are closed-set only: class_mode='free' "
+                "is not supported.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         try:
             decision_classifier = DecisionClassifier.from_config(args)
         except Exception as exc:

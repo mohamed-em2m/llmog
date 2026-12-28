@@ -384,6 +384,20 @@ def test_resolve_decision_config_variants():
     assert parsed["model"] == "typesafe/jev-latest"
     assert cli_helper_compatible(parsed)
 
+    # A PipelineConfig's chat-completions api_key default ("not-needed") must
+    # not shadow an unset decision_api_key (which should fall back to env).
+    ns_with_chat_key = SimpleNamespace(
+        decision_api_key=None,
+        api_key="not-needed",
+    )
+    assert resolve_decision_config(ns_with_chat_key)["api_key"] is None
+    assert (
+        resolve_decision_config({"decision_api_key": None, "api_key": "not-needed"})[
+            "api_key"
+        ]
+        is None
+    )
+
 
 def cli_helper_compatible(cfg):
     return set(cfg) == {

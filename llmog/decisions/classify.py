@@ -54,9 +54,23 @@ def resolve_decision_config(source: Any) -> Dict[str, Any]:
                 return value
         return default
 
+    # An explicit ``decision_api_key`` field (even when None) wins over the
+    # chat-completions ``api_key``; otherwise a PipelineConfig default such as
+    # "not-needed" would be sent to OpenRouter and shadow OPENROUTER_API_KEY.
+    if isinstance(source, dict):
+        api_key = (
+            source.get("decision_api_key")
+            if "decision_api_key" in source
+            else source.get("api_key")
+        )
+    elif hasattr(source, "decision_api_key"):
+        api_key = getattr(source, "decision_api_key", None)
+    else:
+        api_key = getattr(source, "api_key", None)
+
     return {
         "base_url": _pick("decision_base_url", "base_url", default=DEFAULT_BASE_URL),
-        "api_key": _pick("decision_api_key", "api_key", default=None),
+        "api_key": api_key,
         "model": _pick("decision_model", "model", default=DEFAULT_DECISION_MODEL),
         "min_confidence": _pick(
             "decision_min_confidence", "min_confidence", default=0.0

@@ -11,9 +11,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 
-# Image limits documented for Jev (strictest of the Decisions models).  Keeping
-# every image inside these bounds makes requests safe across providers.
-MIN_SIDE = 256
+# Image limits enforced by Jev (strictest of the Decisions models).  The live
+# API rejects sides < 280 px (280*280 == MIN_PIXELS), sides > 1568 px, and
+# images outside the min/max area bounds.  Keeping every image inside these
+# bounds makes requests safe across providers.
+MIN_SIDE = 280
 MAX_SIDE = 1568
 MIN_PIXELS = 78_400
 MAX_PIXELS = 2_458_624

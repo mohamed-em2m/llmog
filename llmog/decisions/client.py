@@ -166,6 +166,17 @@ class DecisionsClient:
                     f"Detail: {detail}",
                     status_code=resp.status_code,
                 )
+            if (
+                resp.status_code == 400
+                and "image" in detail.lower()
+                and "dimension" in detail.lower()
+            ):
+                raise DecisionsError(
+                    "The Decisions API rejected the image dimensions "
+                    f"(allowed: sides 280-1568 px, area 78,400-2,458,624 px). "
+                    f"Detail: {detail}",
+                    status_code=resp.status_code,
+                )
             raise DecisionsError(
                 f"Decisions API HTTP {resp.status_code}: {detail}",
                 status_code=resp.status_code,
