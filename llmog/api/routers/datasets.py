@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 
 from ..schemas import (
+    DEFAULT_IMAGE_EXTENSIONS,
+    DatasetFromUploadsRequest,
     DatasetImportRequest,
     FolderValidateRequest,
     YoloDatasetImportRequest,
@@ -66,6 +68,16 @@ async def import_uploaded_dataset(
 
 
 # ── Transient single-folder validation ───────────────────────────────────
+
+
+@router.get("/browse-folders")
+def browse_server_folders(path: str = Query(default="")) -> dict:
+    try:
+        return dataset_sources.browse_folders(path)
+    except ValueError as exc:
+        detail = str(exc)
+        status = 403 if "Local dataset paths are disabled" in detail else 400
+        raise HTTPException(status_code=status, detail=detail)
 
 
 @router.post("/folder/validate")
@@ -130,6 +142,25 @@ async def upload_image_dataset(
     return {"dataset": dataset}
 
 
+@router.post("/images/from-uploads")
+async def create_image_dataset_from_uploads(
+    payload: DatasetFromUploadsRequest,
+) -> dict:
+    try:
+        dataset = await asyncio.to_thread(
+            image_dataset.create_dataset_from_uploads,
+            payload.name,
+            payload.upload_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"Dataset creation failed: {exc}")
+    except Exception as exc:  # pragma: no cover - defensive
+        raise HTTPException(status_code=502, detail=f"Dataset creation failed: {exc}")
+    return {"dataset": dataset}
+
+
 @router.get("/images")
 def list_image_datasets() -> dict:
     return {"datasets": image_dataset.list_image_datasets()}
@@ -189,7 +220,7 @@ def import_yolo_dataset(payload: YoloDatasetImportRequest) -> dict:
 @router.post("/yolo/upload")
 async def upload_yolo_dataset(
     file: UploadFile = File(...),
-    image_extensions: str = Form(".jpg,.jpeg,.png"),
+    image_extensions: str = Form(DEFAULT_IMAGE_EXTENSIONS),
 ) -> dict:
     try:
         dataset = await yolo_dataset.import_yolo_archive_upload(

@@ -159,6 +159,18 @@ DEFAULTS: Dict[str, Any] = {
 }
 
 
+def _free_annotation_defaults() -> Dict[str, Any]:
+    return {
+        "categories": copy.deepcopy(DEFAULTS["categories"]),
+        "pipeline": copy.deepcopy(DEFAULTS["pipeline"]),
+        "preprocessing": copy.deepcopy(DEFAULTS["preprocessing"]),
+        "preset": "custom",
+    }
+
+
+DEFAULTS["free_annotation"] = _free_annotation_defaults()
+
+
 def _deep_merge(base: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(base)
     for key, value in (patch or {}).items():
@@ -179,7 +191,25 @@ def _read_file() -> Dict[str, Any]:
         return {}
 
 
-_settings: Dict[str, Any] = _deep_merge(DEFAULTS, _read_file())
+def _migrate_free_annotation(
+    stored: Dict[str, Any], merged: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Seed Batch settings once from legacy shared values when absent."""
+    if "free_annotation" in (stored or {}):
+        return merged
+    merged["free_annotation"] = {
+        "categories": copy.deepcopy(merged["categories"]),
+        "pipeline": copy.deepcopy(merged["pipeline"]),
+        "preprocessing": copy.deepcopy(merged["preprocessing"]),
+        "preset": "custom",
+    }
+    return merged
+
+
+_stored_settings: Dict[str, Any] = _read_file()
+_settings: Dict[str, Any] = _migrate_free_annotation(
+    _stored_settings, _deep_merge(DEFAULTS, _stored_settings)
+)
 
 
 def _write_file(data: Dict[str, Any]) -> None:

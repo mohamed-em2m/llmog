@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .. import config
 from . import dataset_import, paths
 
-DEFAULT_IMAGE_EXTENSIONS = ".jpg,.jpeg,.png"
+DEFAULT_IMAGE_EXTENSIONS = ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.gif"
 _YAML_SUFFIXES = {".yaml", ".yml"}
 _ARCHIVE_SUFFIXES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2")
 _MAX_MEMBER_DEPTH = 24
@@ -43,7 +43,9 @@ _MAX_SEARCH_DEPTH = 2
 def _normalize_extensions(raw: Any) -> Tuple[str, ...]:
     text = str(raw or DEFAULT_IMAGE_EXTENSIONS)
     exts = tuple(
-        ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
+        ext.strip().lower()
+        if ext.strip().startswith(".")
+        else f".{ext.strip().lower()}"
         for ext in text.split(",")
         if ext.strip()
     )
@@ -182,10 +184,14 @@ def _find_yaml_mapping(root: Path) -> Tuple[Path, Dict[str, Any]]:
             continue
         names = yaml_names(data)
         if not names:
-            parse_error = f"{file.name} must define a non-empty 'names' list or mapping."
+            parse_error = (
+                f"{file.name} must define a non-empty 'names' list or mapping."
+            )
             continue
         return file, data
-    raise ValueError(parse_error or f"{files[0].name} must define class names under 'names'.")
+    raise ValueError(
+        parse_error or f"{files[0].name} must define class names under 'names'."
+    )
 
 
 def _count_split(
@@ -265,7 +271,9 @@ def _discover_split_paths(
 
     # 1) <split>/images + <split>/labels (most common layout)
     try:
-        children = sorted((c for c in root.iterdir() if c.is_dir()), key=lambda p: p.name)
+        children = sorted(
+            (c for c in root.iterdir() if c.is_dir()), key=lambda p: p.name
+        )
     except OSError:
         children = []
     for child in children:
@@ -802,7 +810,9 @@ def _record_root(record: Dict[str, Any]) -> Path:
         if not root.is_dir():
             raise ValueError("Staged dataset files are missing.")
         return root
-    resolved = paths.resolve_allowed_path(str(record.get("root_path") or ""), expect="dir")
+    resolved = paths.resolve_allowed_path(
+        str(record.get("root_path") or ""), expect="dir"
+    )
     return resolved
 
 

@@ -62,6 +62,7 @@ def meta() -> dict:
             "max_import_mb": config.MAX_IMPORT_MB,
             "max_import_files": config.MAX_IMPORT_FILES,
             "allow_local_import": config.ALLOW_LOCAL_IMPORT,
+            "import_roots": [str(root) for root in config.IMPORT_ROOTS],
         },
         "dataset_providers": {
             **dataset_credentials.provider_status(),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from typing import List
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from PIL import Image
 
@@ -16,25 +16,29 @@ router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 
 
 @router.post("")
-async def upload_images(files: List[UploadFile] = File(...)) -> dict:
+async def upload_images(
+    files: List[UploadFile] = File(...),
+    group: str | None = Form(None),
+) -> dict:
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded.")
+    group_value = (group or "").strip()[:80]
     items = []
     errors: List[str] = []
     for upload in files:
+        name = upload.filename or "image"
         data = await upload.read()
         if not data:
+            errors.append(f"'{name}' is empty.")
             continue
-        name = upload.filename or "image"
         if len(data) > config.MAX_UPLOAD_BYTES:
             errors.append(f"'{name}' exceeds {config.MAX_UPLOAD_MB} MB.")
             continue
+        source = {"type": "upload", "name": name}
+        if group_value:
+            source["group"] = group_value
         try:
-            item = upload_store.store_image_bytes(
-                data,
-                name,
-                {"type": "upload", "name": name},
-            )
+            item = upload_store.store_image_bytes(data, name, source)
         except ValueError as exc:
             errors.append(str(exc))
             continue
@@ -42,7 +46,7 @@ async def upload_images(files: List[UploadFile] = File(...)) -> dict:
     if not items:
         detail = errors[0] if errors else "No valid images were uploaded."
         raise HTTPException(status_code=400, detail=detail)
-    return {"items": items}
+    return {"items": items, "errors": errors, "received": len(files)}
 
 
 @router.get("")

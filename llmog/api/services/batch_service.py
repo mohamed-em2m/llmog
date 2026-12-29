@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import queue
+import random
 import threading
 import time
 import uuid
@@ -78,6 +79,8 @@ class BatchJob:
     cancelled: bool = False
     image_paths: List[str] = field(default_factory=list, repr=False)
     label: str = ""
+    source_total: int = 0
+    source_truncated: bool = False
 
     # ── snapshot / broadcast ──────────────────────────────────────────────
     def snapshot(self) -> Dict[str, Any]:
@@ -90,6 +93,8 @@ class BatchJob:
                 "message": self.message,
                 "total": self.total,
                 "planned": len(self.image_paths) or self.total,
+                "source_total": self.source_total,
+                "source_truncated": self.source_truncated,
                 "label": self.label,
                 "done": self.done,
                 "failed": self.failed,
@@ -423,39 +428,85 @@ def _schedule_next_locked() -> None:
         return
 
 
-def _resolve_batch_paths(request: Dict[str, Any], image_ids: List[str]) -> List[str]:
+def _resolve_candidates(
+    request: Dict[str, Any], image_ids: List[str]
+) -> tuple[List[str], int, bool]:
     folder_path = str(request.get("folder_path") or "").strip()
     dataset_id = str(request.get("dataset_id") or "").strip()
     if image_ids and (folder_path or dataset_id):
         raise ValueError("Provide either images, folder_path or dataset_id, not both.")
-    resolved: List[str] = []
     if folder_path:
         from . import image_dataset
 
-        return list(image_dataset.resolve_image_folder(folder_path)["images"])
+        resolved = image_dataset.resolve_image_folder(folder_path, enforce_limit=False)
+        return (
+            list(resolved["images"]),
+            int(resolved["eligible_images"]),
+            bool(resolved.get("truncated")),
+        )
     if dataset_id:
         from . import image_dataset
 
-        ids = list(image_dataset.resolve_image_dataset(dataset_id)["image_ids"])
-        image_ids = ids
+        resolved = image_dataset.resolve_image_dataset(dataset_id, enforce_limit=False)
+        image_ids = list(resolved["image_ids"])
     if not image_ids:
         raise ValueError("Select an image folder or dataset to run.")
-    if len(image_ids) > config.MAX_BATCH_IMAGES:
-        raise ValueError(f"Too many images (max {config.MAX_BATCH_IMAGES}).")
+    resolved_paths: List[str] = []
     for upload_id in image_ids:
         path = paths.resolve_upload(upload_id)
         if path is None:
             raise ValueError(f"Upload '{upload_id}' was not found.")
-        resolved.append(str(path))
-    if len(resolved) > config.MAX_BATCH_IMAGES:
-        raise ValueError(f"Too many images (max {config.MAX_BATCH_IMAGES}).")
-    return resolved
+        resolved_paths.append(str(path))
+    return resolved_paths, len(resolved_paths), False
+
+
+def _select_subset(paths_list: List[str], request: Dict[str, Any]) -> List[str]:
+    total = len(paths_list)
+    if not total:
+        raise ValueError("Selected source contains no supported images.")
+    start_raw = request.get("start_index")
+    start = 0 if start_raw is None else max(0, int(start_raw))
+    end_raw = request.get("end_index")
+    end = total if end_raw is None else int(end_raw)
+    if start >= total:
+        raise ValueError(
+            f"Start index {start} is beyond the source size ({total} images)."
+        )
+    if end <= start:
+        raise ValueError("End index must be greater than start index.")
+    subset = list(paths_list[start : min(end, total)])
+    if bool(request.get("shuffle")):
+        seed = int(request.get("seed", 42) or 42)
+        random.Random(seed).shuffle(subset)
+    num_samples = request.get("num_samples")
+    if num_samples is not None:
+        try:
+            sample_count = int(num_samples)
+        except (TypeError, ValueError):
+            sample_count = 0
+        if sample_count > 0:
+            subset = subset[:sample_count]
+    if len(subset) > config.MAX_BATCH_IMAGES:
+        raise ValueError(
+            f"Selected subset has {len(subset)} images; maximum per run is "
+            f"{config.MAX_BATCH_IMAGES} (LLMOG_MAX_BATCH_IMAGES). Reduce the "
+            "sample count or range."
+        )
+    return subset
+
+
+def _resolve_batch_paths(request: Dict[str, Any], image_ids: List[str]) -> List[str]:
+    candidate_paths, _, _ = _resolve_candidates(request, image_ids)
+    return _select_subset(candidate_paths, request)
 
 
 def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
     from .. import settings_store
 
-    resolved = _resolve_batch_paths(request, image_ids)
+    candidate_paths, source_total, source_truncated = _resolve_candidates(
+        request, image_ids
+    )
+    resolved = _select_subset(candidate_paths, request)
 
     endpoint_snapshot = settings_store.endpoint_config()
     with _JOB_LOCK:
@@ -468,6 +519,8 @@ def start_batch(request: Dict[str, Any], image_ids: List[str]) -> BatchJob:
             message="Queued.",
             image_paths=resolved,
             label=str(request.get("label") or ""),
+            source_total=source_total,
+            source_truncated=source_truncated,
         )
         _JOBS[job_id] = job
         _QUEUE.append(job_id)

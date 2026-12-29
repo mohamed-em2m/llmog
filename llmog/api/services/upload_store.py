@@ -138,38 +138,54 @@ def item_for_folder(folder: Path) -> dict[str, Any] | None:
         return None
     meta = paths.read_upload_meta(folder)
     thumb = folder / paths.UPLOAD_THUMB
-    if not thumb.is_file():
+    width = meta.get("width")
+    height = meta.get("height")
+    if not thumb.is_file() or not width or not height:
         try:
-            img = Image.open(source).convert("RGB")
-            img.thumbnail((480, 480), Image.Resampling.LANCZOS)
-            img.save(thumb, quality=82)
+            with Image.open(source) as img:
+                size = img.size
+                if not thumb.is_file():
+                    preview = img.convert("RGB")
+                    preview.thumbnail((480, 480), Image.Resampling.LANCZOS)
+                    preview.save(thumb, quality=82)
         except Exception:
             return None
-    try:
-        with Image.open(source) as img:
-            width, height = img.size
-    except Exception:
-        return None
+    else:
+        size = (int(width), int(height))
     display_name = str(meta.get("name") or source.name)
     meta_source = meta.get("source")
     return {
         "id": folder.name,
         "name": display_name,
-        "width": int(meta.get("width") or width),
-        "height": int(meta.get("height") or height),
+        "width": int(width or size[0]),
+        "height": int(height or size[1]),
         "url": f"/api/uploads/{folder.name}/source",
         "thumb_url": f"/api/uploads/{folder.name}/thumb",
         "source": meta_source if isinstance(meta_source, dict) else {},
     }
 
 
+def _upload_sort_key(folder: Path) -> float:
+    meta = paths.read_upload_meta(folder)
+    try:
+        imported = float(meta.get("imported_at") or 0)
+    except (TypeError, ValueError):
+        imported = 0.0
+    if imported > 0:
+        return imported
+    try:
+        return folder.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def list_uploads(limit: int = 200) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
     if not config.UPLOAD_DIR.is_dir():
-        return items
-    for folder in sorted(config.UPLOAD_DIR.iterdir(), reverse=True):
-        if not folder.is_dir():
-            continue
+        return []
+    folders = [folder for folder in config.UPLOAD_DIR.iterdir() if folder.is_dir()]
+    folders.sort(key=_upload_sort_key, reverse=True)
+    items: list[dict[str, Any]] = []
+    for folder in folders:
         item = item_for_folder(folder)
         if item is not None:
             items.append(item)

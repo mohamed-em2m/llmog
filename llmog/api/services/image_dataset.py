@@ -118,11 +118,25 @@ def _scan_image_folder(
     enforce_batch_limit: bool = True,
 ) -> Dict[str, Any]:
     root = paths.resolve_allowed_path(raw, expect="dir")
-    limit = max(1, config.MAX_BATCH_IMAGES)
-    requested = limit if max_items is None else max(1, min(int(max_items), limit))
+    batch_limit = max(1, config.MAX_BATCH_IMAGES)
+    if enforce_batch_limit:
+        requested = (
+            batch_limit
+            if max_items is None
+            else max(1, min(int(max_items), batch_limit))
+        )
+        ceiling = requested
+    else:
+        ceiling = (
+            max(1, int(max_items))
+            if max_items is not None
+            else max(10_000, batch_limit * 10)
+        )
+        requested = ceiling
     images: List[Path] = []
     skipped_invalid = 0
     skipped_symlink = 0
+    truncated = False
 
     if recursive:
         walker = os.walk(root, followlinks=False)
@@ -135,10 +149,9 @@ def _scan_image_folder(
             )
         ]
 
+    stop = False
     for current, dirs, files in walker:
-        dirs[:] = sorted(
-            name for name in dirs if not name.startswith(".")
-        )
+        dirs[:] = sorted(name for name in dirs if not name.startswith("."))
         for dirname in list(dirs):
             if (Path(current) / dirname).is_symlink():
                 skipped_symlink += 1
@@ -161,9 +174,11 @@ def _scan_image_folder(
                     f"Folder contains more than {requested} supported images. "
                     f"Split it or raise LLMOG_MAX_BATCH_IMAGES."
                 )
-            if not enforce_batch_limit and len(images) >= requested:
+            if not enforce_batch_limit and len(images) >= ceiling:
+                truncated = True
+                stop = True
                 break
-        if not enforce_batch_limit and len(images) >= requested:
+        if stop:
             break
 
     if not images:
@@ -179,18 +194,26 @@ def _scan_image_folder(
         "eligible_images": len(images),
         "skipped_invalid": skipped_invalid,
         "skipped_symlink": skipped_symlink,
+        "truncated": truncated,
     }
 
 
 def inspect_image_folder(
     raw: str, *, recursive: bool = True, max_items: Optional[int] = None
 ) -> Dict[str, Any]:
-    """Validate a server image folder and return its transient summary."""
+    """Validate a server image folder and return its transient summary.
+
+    Scanning does not enforce the per-run batch limit so large folders stay
+    validatable and can be sampled/subset in the UI instead of failing here.
+    """
+    ceiling = max(10_000, config.MAX_BATCH_IMAGES * 10)
+    if max_items is not None:
+        ceiling = max(1, int(max_items))
     scanned = _scan_image_folder(
         raw,
         recursive=recursive,
-        max_items=max_items,
-        enforce_batch_limit=True,
+        max_items=ceiling,
+        enforce_batch_limit=False,
     )
     return {
         "task": "free_annotation",
@@ -203,23 +226,73 @@ def inspect_image_folder(
         "splits": [],
         "skipped_invalid": scanned["skipped_invalid"],
         "skipped_symlink": scanned["skipped_symlink"],
+        "truncated": scanned["truncated"],
+        "max_batch_images": config.MAX_BATCH_IMAGES,
     }
 
 
-def resolve_image_folder(raw: str, *, recursive: bool = True) -> Dict[str, Any]:
+def resolve_image_folder(
+    raw: str,
+    *,
+    recursive: bool = True,
+    enforce_limit: bool = True,
+    scan_cap: Optional[int] = None,
+) -> Dict[str, Any]:
     """Resolve a transient server folder into image file paths for a batch."""
-    scanned = _scan_image_folder(
-        raw,
-        recursive=recursive,
-        max_items=config.MAX_BATCH_IMAGES,
-        enforce_batch_limit=True,
-    )
+    if enforce_limit:
+        scanned = _scan_image_folder(
+            raw,
+            recursive=recursive,
+            max_items=(scan_cap if scan_cap is not None else config.MAX_BATCH_IMAGES),
+            enforce_batch_limit=True,
+        )
+    else:
+        ceiling = (
+            scan_cap
+            if scan_cap is not None
+            else max(10_000, config.MAX_BATCH_IMAGES * 10)
+        )
+        scanned = _scan_image_folder(
+            raw,
+            recursive=recursive,
+            max_items=ceiling,
+            enforce_batch_limit=False,
+        )
     return {
         "source": scanned["root_path"],
         "name": scanned["name"],
         "images": scanned["images"],
         "eligible_images": scanned["eligible_images"],
+        "truncated": scanned["truncated"],
     }
+
+
+def create_dataset_from_uploads(name: str, upload_ids: List[str]) -> Dict[str, Any]:
+    """Create a reusable managed image dataset from existing upload IDs."""
+    seen: set[str] = set()
+    ids: List[str] = []
+    for raw_id in upload_ids:
+        upload_id = str(raw_id or "").strip()
+        if not upload_id or upload_id in seen:
+            continue
+        if paths.resolve_upload(upload_id) is None:
+            raise ValueError(f"Upload '{upload_id}' was not found.")
+        seen.add(upload_id)
+        ids.append(upload_id)
+    if not ids:
+        raise ValueError("Select at least one uploaded image.")
+    cap = max(1, min(config.MAX_IMPORT_FILES, config.MAX_BATCH_IMAGES))
+    if len(ids) > cap:
+        raise ValueError(
+            f"Too many images for one dataset ({len(ids)}); maximum is {cap}."
+        )
+    clean_name = (name or "").strip()[:120] or "Uploaded images"
+    return _create_dataset(
+        {"items": [{"id": upload_id} for upload_id in ids]},
+        name=clean_name,
+        source_type="upload",
+        source=clean_name,
+    )
 
 
 def _items_from_result(result: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -371,12 +444,14 @@ def list_image_datasets() -> List[Dict[str, Any]]:
     return items
 
 
-def resolve_image_dataset(dataset_id: str) -> Dict[str, Any]:
+def resolve_image_dataset(
+    dataset_id: str, *, enforce_limit: bool = True
+) -> Dict[str, Any]:
     record = _read_meta(dataset_id)
     if record is None:
         raise ValueError("Dataset not found. Re-import or choose another dataset.")
     items = _resolve_record_items(record)
-    if len(items) > config.MAX_BATCH_IMAGES:
+    if enforce_limit and len(items) > config.MAX_BATCH_IMAGES:
         raise ValueError(
             f"Dataset has {len(items)} images; max batch size is {config.MAX_BATCH_IMAGES}."
         )

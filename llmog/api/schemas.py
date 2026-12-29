@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+DEFAULT_IMAGE_EXTENSIONS = ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.gif"
+
 
 # ── Auth ──────────────────────────────────────────────────────────────────
 class LoginRequest(BaseModel):
@@ -20,6 +22,7 @@ class SettingsPatch(BaseModel):
     local: Optional[Dict[str, Any]] = None
     categories: Optional[Dict[str, Any]] = None
     pipeline: Optional[Dict[str, Any]] = None
+    free_annotation: Optional[Dict[str, Any]] = None
     draw: Optional[Dict[str, Any]] = None
     realtime: Optional[Dict[str, Any]] = None
     preprocessing: Optional[Dict[str, Any]] = None
@@ -103,29 +106,39 @@ class BatchRunRequest(BaseModel):
     categories: str = ""
     category_definitions: str = ""
     category_strategy: Literal["strict", "hybrid", "free"] = "free"
-    max_rounds: int = 1
-    score_threshold: int = 8
-    detector_temp: float = 0.9
-    judge_temp: float = 0.2
-    concurrency: int = 16
+    max_rounds: int = Field(default=1, ge=1, le=10)
+    score_threshold: int = Field(default=8, ge=1, le=10)
+    detector_temp: float = Field(default=0.9, ge=0, le=2)
+    judge_temp: float = Field(default=0.2, ge=0, le=2)
+    concurrency: int = Field(default=16, ge=1, le=64)
     customize_prompts: bool = False
     detector_template: str = ""
     judge_template: str = ""
     write_yolo_labels: bool = False
+    num_samples: Optional[int] = Field(default=None, ge=1)
+    shuffle: bool = False
+    seed: int = 42
+    start_index: int = Field(default=0, ge=0)
+    end_index: Optional[int] = Field(default=None, ge=1)
     preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
+
+
+class DatasetFromUploadsRequest(BaseModel):
+    name: str = ""
+    upload_ids: List[str] = Field(min_length=1)
 
 
 class FolderValidateRequest(BaseModel):
     task: Literal["free_annotation", "reclassification"]
     path: str = Field(min_length=1, description="Server folder path")
-    image_extensions: str = ".jpg,.jpeg,.png"
+    image_extensions: str = DEFAULT_IMAGE_EXTENSIONS
 
 
 class YoloDatasetImportRequest(BaseModel):
     source: str = Field(min_length=1, description="Server dataset path or archive URL")
     source_type: Literal["auto", "path", "url"] = "auto"
     provider: Literal["auto", "path", "url"] = "auto"
-    image_extensions: str = ".jpg,.jpeg,.png"
+    image_extensions: str = DEFAULT_IMAGE_EXTENSIONS
 
 
 class ReclassRunRequest(BaseModel):
