@@ -275,6 +275,34 @@ export const getImageDetail = (runId: string, stem: string, round = "best") =>
     `/api/batch/runs/${runId}/images/${encodeURIComponent(stem)}?round=${encodeURIComponent(round)}`,
   );
 
+export interface BatchBoxOverlay {
+  label: string;
+  score: number | null;
+  /** [x, y, width, height], normalized 0–1 against image dimensions. */
+  bbox: [number, number, number, number];
+}
+
+export const getRunBoxes = (runId: string) =>
+  apiGet<{ boxes: Record<string, BatchBoxOverlay[]> }>(
+    `/api/batch/runs/${encodeURIComponent(runId)}/boxes`,
+  );
+
+export function batchImageUrl(
+  runId: string,
+  stem: string,
+  opts: { maxEdge?: number; round?: string; grid?: boolean; cacheKey?: string | number } = {},
+): string {
+  const params = new URLSearchParams();
+  if (opts.maxEdge) params.set("max_edge", String(opts.maxEdge));
+  if (opts.round) params.set("round", opts.round);
+  if (opts.grid) params.set("grid", "true");
+  if (opts.cacheKey !== undefined) params.set("v", String(opts.cacheKey));
+  const query = params.toString();
+  return `/api/batch/runs/${encodeURIComponent(runId)}/images/${encodeURIComponent(stem)}/source${
+    query ? `?${query}` : ""
+  }`;
+}
+
 // ── Classify ──────────────────────────────────────────────────────────────
 export const classifyRegions = (body: {
   image_base64: string;

@@ -126,20 +126,36 @@ def image_source(
     stem: str,
     grid: bool = False,
     round: str = Query("best", alias="round"),
+    max_edge: int | None = Query(None, ge=64, le=1600),
 ):
     summary = batch_service.run_summary(run_id)
     if summary is None:
         raise HTTPException(status_code=404, detail="Run not found.")
     if stem not in (summary.get("stems") or []):
         raise HTTPException(status_code=404, detail="Image not part of this run.")
-    data = batch_service.image_bytes(run_id, stem, grid=grid, round_selector=round)
+    data = batch_service.image_bytes(
+        run_id, stem, grid=grid, round_selector=round, max_edge=max_edge
+    )
     if data is None:
         raise HTTPException(status_code=404, detail="Image data unavailable.")
+    terminal = summary.get("status") in ("done", "error", "cancelled")
+    cache = "private, max-age=3600" if terminal else "private, max-age=30"
     return Response(
         content=data,
         media_type="image/jpeg",
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": cache},
     )
+
+
+@router.get("/runs/{run_id}/boxes")
+def image_boxes(run_id: str) -> Dict[str, Any]:
+    summary = batch_service.run_summary(run_id)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    boxes = batch_service.run_boxes(run_id)
+    if boxes is None:
+        raise HTTPException(status_code=404, detail="Run boxes unavailable.")
+    return {"boxes": boxes}
 
 
 @router.get("/runs/{run_id}/download")

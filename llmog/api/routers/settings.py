@@ -77,8 +77,12 @@ def test_endpoint(payload: EndpointTestRequest) -> dict:
             "message": msg,
         }
     headers = {}
-    if payload.api_key:
-        headers["Authorization"] = f"Bearer {payload.api_key}"
+    api_key = payload.api_key
+    if api_key == settings_store._MASK:
+        raw = settings_store.get_raw_settings()
+        api_key = str((raw.get("external") or {}).get("api_key") or "")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     try:
         with httpx.Client(timeout=15.0) as client:
             resp = client.get(f"{url}/models", headers=headers)

@@ -1,6 +1,6 @@
 import { AlertCircle, FileText, ListChecks } from "lucide-react";
 import type { BatchRun, ReclassStats } from "../lib/types";
-import { Badge, ProgressBar } from "./ui";
+import { Badge, Collapsible, ProgressBar } from "./ui";
 
 const STAT_ROWS: { key: keyof ReclassStats; label: string }[] = [
   { key: "boxes_seen", label: "Boxes seen" },
@@ -24,15 +24,36 @@ function Tile({
   label,
   value,
   hint,
+  tone,
 }: {
   label: string;
   value: string | number;
   hint?: string;
+  tone?: "danger" | "warn";
 }) {
   return (
-    <div className="panel-flat px-3 py-2.5">
+    <div
+      className="panel-flat px-3 py-2.5"
+      style={
+        tone
+          ? {
+              borderColor: `color-mix(in srgb, var(--${tone}) 35%, var(--border))`,
+            }
+          : undefined
+      }
+    >
       <div className="label mb-0">{label}</div>
-      <div className="mt-0.5 text-xl font-extrabold tabular-nums" style={{ color: "var(--text)" }}>
+      <div
+        className="mt-0.5 text-xl font-extrabold tabular-nums"
+        style={{
+          color:
+            tone === "danger" && Number(value) > 0
+              ? "var(--danger-fg)"
+              : tone === "warn" && Number(value) > 0
+                ? "var(--warn-fg)"
+                : "var(--text)",
+        }}
+      >
         {value}
       </div>
       {hint ? (
@@ -52,6 +73,22 @@ function formatElapsed(seconds?: number): string {
   return `${mins}m ${String(secs).padStart(2, "0")}s`;
 }
 
+function CounterRow({ label, value, danger }: { label: string; value: number; danger?: boolean }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-[11px]">
+      <span className="truncate" style={{ color: danger && value > 0 ? "var(--danger-fg)" : "var(--muted)" }}>
+        {label}
+      </span>
+      <span
+        className="font-bold tabular-nums"
+        style={{ color: danger && value > 0 ? "var(--danger-fg)" : "var(--text)" }}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
 export function ReclassResults({ run }: { run: BatchRun }) {
   const stats = run.stats || ({} as Partial<ReclassStats>);
   const total = run.total || run.planned || 0;
@@ -65,6 +102,19 @@ export function ReclassResults({ run }: { run: BatchRun }) {
   const files = run.files || [];
   const filesCount = run.files_count ?? files.length;
   const hiddenFiles = Math.max(0, filesCount - files.length);
+
+  const num = (key: keyof ReclassStats) => Number(stats[key] || 0);
+  const qualityTotal = num("boxes_low_confidence") + num("boxes_dropped_none");
+  const filteredTotal =
+    num("boxes_skipped_small") + num("boxes_dropped_small") + num("images_skipped_all_small");
+  const failureTotal =
+    num("images_failed_read") +
+    num("images_failed_server") +
+    num("images_failed_unclassified") +
+    num("boxes_model_call_failed") +
+    num("boxes_bad_response") +
+    num("boxes_malformed_line") +
+    num("boxes_empty_crop");
 
   return (
     <div className="flex flex-col gap-4">
@@ -96,27 +146,60 @@ export function ReclassResults({ run }: { run: BatchRun }) {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <Tile
-          label="Images processed"
-          value={`${done}/${total}`}
-          hint={total ? `${pct}% complete` : "Awaiting dataset"}
-        />
-        <Tile
-          label="Boxes classified"
-          value={stats.boxes_classified || 0}
-          hint={`${stats.boxes_seen || 0} box(es) seen`}
-        />
-        <Tile
-          label="New classes"
-          value={newClasses.length}
-          hint={`${classEntries.length} total class(es) in map`}
-        />
-        <Tile
-          label="Failed / skipped"
-          value={failed + skipped}
-          hint={`${failed} failed · ${skipped} all-small skipped`}
-        />
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="panel-flat p-3">
+          <div className="flex items-center justify-between">
+            <div className="label mb-0">Processed</div>
+            <span className="text-[10px] tabular-nums" style={{ color: "var(--muted)" }}>
+              {formatElapsed(stats.elapsed_s)}
+            </span>
+          </div>
+          <div className="mt-1 flex items-baseline gap-1">
+            <span className="text-xl font-extrabold tabular-nums">{done}</span>
+            <span className="text-xs font-semibold tabular-nums" style={{ color: "var(--muted)" }}>
+              / {total}
+            </span>
+          </div>
+          <div className="mt-1 text-[10.5px]" style={{ color: "var(--muted)" }}>
+            {total ? `${pct}% complete` : "Awaiting dataset"}
+          </div>
+        </div>
+        <div className="panel-flat p-3">
+          <div className="label mb-0">Classified boxes</div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">
+            {num("boxes_classified")}
+          </div>
+          <div className="mt-1 text-[10.5px]" style={{ color: "var(--muted)" }}>
+            {num("boxes_seen")} seen · {newClasses.length} new class{newClasses.length === 1 ? "" : "es"}
+          </div>
+        </div>
+        <div className="panel-flat p-3">
+          <div className="label mb-0">Filtered / skipped</div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{filteredTotal}</div>
+          <div className="mt-1 text-[10.5px]" style={{ color: "var(--muted)" }}>
+            {num("boxes_low_confidence")} low-conf · {skipped} all-small
+          </div>
+        </div>
+        <div
+          className="panel-flat p-3"
+          style={
+            failureTotal
+              ? { borderColor: "color-mix(in srgb, var(--danger) 35%, var(--border))" }
+              : undefined
+          }
+        >
+          <div className="label mb-0">Failures</div>
+          <div
+            className="mt-1 text-xl font-extrabold tabular-nums"
+            style={{ color: failureTotal ? "var(--danger-fg)" : "var(--text)" }}
+          >
+            {failureTotal}
+          </div>
+          <div className="mt-1 text-[10.5px]" style={{ color: "var(--muted)" }}>
+            {failed} image failure{failed === 1 ? "" : "s"}
+            {qualityTotal ? ` · ${qualityTotal} quality notes` : ""}
+          </div>
+        </div>
       </div>
 
       {classEntries.length ? (
@@ -144,29 +227,61 @@ export function ReclassResults({ run }: { run: BatchRun }) {
         </section>
       ) : null}
 
-      <section className="rounded-xl border p-3" style={{ borderColor: "var(--border)" }}>
-        <div className="flex items-center justify-between gap-2">
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--border)" }}>
           <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: "var(--text)" }}>
-            <ListChecks size={14} style={{ color: "var(--accent)" }} />
-            Live stats
+            <ListChecks size={14} style={{ color: "var(--accent)" }} /> Quality
           </div>
-          <span className="text-[11px] tabular-nums" style={{ color: "var(--muted)" }}>
-            {formatElapsed(stats.elapsed_s)}
-          </span>
+          <div className="mt-2 flex flex-col gap-1.5">
+            <CounterRow label="Boxes classified" value={num("boxes_classified")} />
+            <CounterRow label="Low confidence" value={num("boxes_low_confidence")} />
+            <CounterRow label="Dropped none-like" value={num("boxes_dropped_none")} />
+          </div>
         </div>
-        <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
-          {STAT_ROWS.map((row) => (
-            <div key={row.key} className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="truncate" style={{ color: "var(--muted)" }}>
-                {row.label}
-              </span>
-              <span className="font-bold tabular-nums" style={{ color: "var(--text)" }}>
-                {Number(stats[row.key] || 0)}
-              </span>
-            </div>
-          ))}
+        <div className="rounded-xl border p-3" style={{ borderColor: "var(--border)" }}>
+          <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: "var(--text)" }}>
+            <ListChecks size={14} style={{ color: "var(--accent)" }} /> Small-box filter
+          </div>
+          <div className="mt-2 flex flex-col gap-1.5">
+            <CounterRow label="Skipped small (kept label)" value={num("boxes_skipped_small")} />
+            <CounterRow label="Kept small boxes" value={num("boxes_kept_small")} />
+            <CounterRow label="Dropped small boxes" value={num("boxes_dropped_small")} />
+            <CounterRow label="All-small images skipped" value={num("images_skipped_all_small")} />
+          </div>
         </div>
-      </section>
+      </div>
+
+      <Collapsible
+        title="Detailed counters"
+        subtitle={`All ${STAT_ROWS.length} live counters · elapsed ${formatElapsed(stats.elapsed_s)}`}
+        right={
+          failureTotal ? (
+            <Badge tone="danger">{failureTotal} failure{failureTotal === 1 ? "" : "s"}</Badge>
+          ) : undefined
+        }
+      >
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
+          {STAT_ROWS.map((row) => {
+            const value = num(row.key);
+            const isFailure =
+              row.key === "images_failed_read" ||
+              row.key === "images_failed_server" ||
+              row.key === "images_failed_unclassified" ||
+              row.key === "boxes_model_call_failed" ||
+              row.key === "boxes_bad_response" ||
+              row.key === "boxes_malformed_line" ||
+              row.key === "boxes_empty_crop";
+            return (
+              <CounterRow
+                key={row.key}
+                label={row.label}
+                value={value}
+                danger={isFailure && value > 0}
+              />
+            );
+          })}
+        </div>
+      </Collapsible>
 
       <section>
         <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -211,10 +326,7 @@ export function ReclassResults({ run }: { run: BatchRun }) {
           className="rounded-xl border px-3 py-2"
           style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
         >
-          <summary
-            className="cursor-pointer text-xs font-bold"
-            style={{ color: "var(--text)" }}
-          >
+          <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--text)" }}>
             Run logs
           </summary>
           <pre className="code-block scroll-thin mt-2 max-h-64 overflow-auto whitespace-pre-wrap text-[11px]">

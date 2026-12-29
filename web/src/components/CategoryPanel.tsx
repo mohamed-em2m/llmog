@@ -1,5 +1,7 @@
+import { X } from "lucide-react";
 import type { CategoryStrategy, Meta } from "../lib/types";
-import { Field, Segmented, Select, Textarea } from "./ui";
+import { useApp } from "../state/AppContext";
+import { Alert, Badge, Field, Segmented, Select, Textarea } from "./ui";
 
 export interface CategoryValue {
   strategy: CategoryStrategy;
@@ -23,6 +25,13 @@ const PLACEHOLDERS: Record<CategoryStrategy, { classes: string; defs: string }> 
   },
 };
 
+export function parseClasses(value: string): string[] {
+  return value
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 export function CategoryPanel({
   value,
   onChange,
@@ -36,8 +45,11 @@ export function CategoryPanel({
   noun?: string;
   showPreset?: boolean;
 }) {
+  const { settings } = useApp();
   const presets = meta?.category_presets || {};
   const placeholder = PLACEHOLDERS[value.strategy] || PLACEHOLDERS.strict;
+  const classes = parseClasses(value.classes);
+  const decisions = settings?.endpoint_mode === "decisions";
 
   const applyPreset = (name: string) => {
     const preset = presets[name];
@@ -46,6 +58,11 @@ export function CategoryPanel({
     } else {
       onChange({ preset: name });
     }
+  };
+
+  const removeClass = (name: string) => {
+    const next = classes.filter((item) => item !== name);
+    onChange({ classes: next.join(", ") });
   };
 
   const labelFor = (strategy: CategoryStrategy) => {
@@ -62,7 +79,12 @@ export function CategoryPanel({
   return (
     <div className="flex flex-col gap-3">
       <div>
-        <div className="label">{noun} expectation mode</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="label">{noun} expectation mode</div>
+          <Badge tone={classes.length ? "accent" : "neutral"}>
+            {classes.length} class{classes.length === 1 ? "" : "es"}
+          </Badge>
+        </div>
         <Segmented
           value={value.strategy}
           options={[
@@ -79,6 +101,19 @@ export function CategoryPanel({
               ? "Priority classes are enforced, but new classes can still be discovered."
               : "The model is restricted strictly to the listed classes."}
         </div>
+        {decisions && value.strategy === "free" ? (
+          <div className="mt-2">
+            <Alert tone="warn">
+              Decision models use closed-set categories only. Free mode will be rejected at run
+              time — switch to Strict or Hybrid and list target classes.
+            </Alert>
+          </div>
+        ) : null}
+        {decisions && value.strategy !== "free" && classes.length === 0 ? (
+          <div className="mt-2">
+            <Alert tone="warn">Decision models require at least one explicit category.</Alert>
+          </div>
+        ) : null}
       </div>
 
       {showPreset ? (
@@ -105,6 +140,34 @@ export function CategoryPanel({
           onChange={(e) => onChange({ classes: e.target.value })}
         />
       </Field>
+
+      {classes.length ? (
+        <div className="flex flex-wrap gap-1.5">
+          {classes.map((name) => (
+            <span
+              key={name}
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+              style={{
+                borderColor: "var(--border)",
+                background: "var(--surface-2)",
+                color: "var(--text-soft)",
+              }}
+            >
+              {name}
+              <button
+                type="button"
+                onClick={() => removeClass(name)}
+                aria-label={`Remove ${name}`}
+                title={`Remove ${name}`}
+                className="rounded-full p-0.5 hover:bg-[var(--surface-3)]"
+                style={{ color: "var(--muted)" }}
+              >
+                <X size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       <Field label={defLabel(value.strategy)}>
         <Textarea

@@ -1,13 +1,43 @@
-import { useState } from "react";
 import { Grid3X3, Layers3, Palette, SlidersHorizontal, Sparkles, Wand2 } from "lucide-react";
 import type { Preprocessing } from "../lib/types";
-import { Collapsible, Field, Select, TextInput, Toggle } from "./ui";
+import { Field, Select, TextInput, Toggle } from "./ui";
 
 const COLORS = ["red", "lime", "cyan", "yellow", "magenta", "white", "black", "custom"];
 
 function num(value: string, fallback: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function Section({
+  title,
+  subtitle,
+  icon,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
+      <div className="mb-2.5 flex items-start gap-2">
+        {icon ? <span className="mt-0.5 shrink-0" style={{ color: "var(--muted)" }}>{icon}</span> : null}
+        <div className="min-w-0">
+          <div className="text-xs font-bold" style={{ color: "var(--text)" }}>
+            {title}
+          </div>
+          {subtitle ? (
+            <div className="text-[11px]" style={{ color: "var(--muted)" }}>
+              {subtitle}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {children}
+    </div>
+  );
 }
 
 export function PreprocessingPanel({
@@ -17,7 +47,6 @@ export function PreprocessingPanel({
   value: Preprocessing;
   onChange: (patch: Partial<Preprocessing>) => void;
 }) {
-  const [openAdvanced, setOpenAdvanced] = useState(false);
   const set = <K extends keyof Preprocessing>(key: K, v: Preprocessing[K]) =>
     onChange({ [key]: v } as Partial<Preprocessing>);
 
@@ -40,11 +69,11 @@ export function PreprocessingPanel({
           Preprocessing is off — the model receives the original image.
         </div>
       ) : (
-        <div className="flex flex-col gap-2.5">
-          <Collapsible
+        <div className="flex flex-col gap-4">
+          <Section
             title="Resolution & resize"
             subtitle="Short-edge target, square padding, custom dimensions"
-            right={<SlidersHorizontal size={15} />}
+            icon={<SlidersHorizontal size={15} />}
           >
             <div className="grid grid-cols-2 gap-3">
               <Field label="Target short edge (px)">
@@ -83,12 +112,12 @@ export function PreprocessingPanel({
                 />
               </div>
             </div>
-          </Collapsible>
+          </Section>
 
-          <Collapsible
+          <Section
             title="Contrast & cleanup"
             subtitle="CLAHE, gamma, white balance, denoise, sharpen"
-            right={<Wand2 size={15} />}
+            icon={<Wand2 size={15} />}
           >
             <div className="grid grid-cols-2 gap-3">
               <Field label="Contrast method">
@@ -134,12 +163,12 @@ export function PreprocessingPanel({
                 />
               </div>
             </div>
-          </Collapsible>
+          </Section>
 
-          <Collapsible
+          <Section
             title="Coordinate grid"
             subtitle="Grid style, spacing, line and label colours"
-            right={<Grid3X3 size={15} />}
+            icon={<Grid3X3 size={15} />}
           >
             <div className="grid grid-cols-2 gap-3">
               <Field label="Grid style">
@@ -235,12 +264,12 @@ export function PreprocessingPanel({
                 </Field>
               ) : null}
             </div>
-          </Collapsible>
+          </Section>
 
-          <Collapsible
+          <Section
             title="Regions, SoM & tiling"
             subtitle="Set-of-Mark prompting, tiled detection, crop verification"
-            right={<Layers3 size={15} />}
+            icon={<Layers3 size={15} />}
           >
             <div className="grid grid-cols-2 gap-3">
               <Toggle
@@ -283,12 +312,12 @@ export function PreprocessingPanel({
                 />
               </Field>
             </div>
-          </Collapsible>
+          </Section>
 
-          <Collapsible
+          <Section
             title="API pixel bounds"
             subtitle="Send min_pixels / max_pixels for vision models"
-            right={<Sparkles size={15} />}
+            icon={<Sparkles size={15} />}
           >
             <div className="flex flex-col gap-3">
               <Toggle
@@ -315,7 +344,7 @@ export function PreprocessingPanel({
                 </Field>
               </div>
             </div>
-          </Collapsible>
+          </Section>
         </div>
       )}
     </div>

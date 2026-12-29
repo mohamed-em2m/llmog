@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  AlertCircle,
   CheckCircle2,
   CircleDashed,
-  Copy,
   FileDown,
   Layers,
-  MoreHorizontal,
   Play,
+  Radio,
   RefreshCw,
-  ScanEye,
   Settings2,
   Square,
   XCircle,
@@ -18,6 +24,7 @@ import {
   cancelBatch,
   getImageDetail,
   getRun,
+  getRunBoxes,
   listImageDatasets,
   listRuns,
   listYoloDatasets,
@@ -26,6 +33,7 @@ import {
   subscribeSse,
   validateFolderSource,
   withToken,
+  type BatchBoxOverlay,
 } from "../lib/api";
 import type {
   BatchRun,
@@ -37,10 +45,15 @@ import type {
   Preprocessing,
   ReclassSettings,
 } from "../lib/types";
-import { CategoryPanel, type CategoryValue } from "../components/CategoryPanel";
+import {
+  CategoryPanel,
+  parseClasses,
+  type CategoryValue,
+} from "../components/CategoryPanel";
 import { PipelinePanel } from "../components/PipelinePanel";
 import { PreprocessingPanel } from "../components/PreprocessingPanel";
-import { DetectionViewer } from "../components/DetectionViewer";
+import { BatchResultsGrid } from "../components/BatchResultsGrid";
+import { BatchDetailDrawer } from "../components/BatchDetailDrawer";
 import {
   DEFAULT_RECLASS_SETTINGS,
   ReclassSettingsPanel,
@@ -57,73 +70,37 @@ import {
   Card,
   CardHeader,
   Collapsible,
-  Drawer,
   EmptyState,
   PageHeader,
   ProgressBar,
   Segmented,
   Select,
   Spinner,
-  Toggle,
 } from "../components/ui";
 import { copyText, cx } from "../lib/format";
+import { formatRunOptionLabel } from "../lib/viewer";
 
-type StateTone = "queued" | "running" | "done" | "error" | "cancelled";
+const BATCH_STATE_KEY = "llmog.batch.state";
 
-const STATE_META: Record<string, { label: string; tone: string; icon: ReactElement }> = {
-  queued: { label: "Queued", tone: "neutral", icon: <CircleDashed size={13} /> },
-  running: { label: "Processing", tone: "warn", icon: <RefreshCw size={13} className="animate-spin" /> },
-  done: { label: "Done", tone: "ok", icon: <CheckCircle2 size={13} /> },
-  error: { label: "Failed", tone: "danger", icon: <XCircle size={13} /> },
-  cancelled: { label: "Cancelled", tone: "danger", icon: <Square size={13} /> },
-  unknown: { label: "Unknown", tone: "neutral", icon: <CircleDashed size={13} /> },
-};
-
-function stateMeta(state?: string) {
-  return STATE_META[state || "queued"] || STATE_META.unknown;
+interface PersistedBatchState {
+  task?: BatchTask;
+  sourceModes?: Partial<Record<BatchTask, DataSourceMode>>;
+  folderPaths?: Partial<Record<BatchTask, string>>;
+  selectedSplit?: string;
+  imageDatasetId?: string | null;
+  yoloDatasetId?: string | null;
 }
 
-function OverflowMenu({
-  items,
-}: {
-  items: { label: string; icon?: ReactNode; onClick: () => void; disabled?: boolean }[];
-}) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  return (
-    <details ref={ref} className="relative">
-      <summary
-        className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border transition-colors [&::-webkit-details-marker]:hidden hover:bg-[var(--surface-3)]"
-        style={{ borderColor: "var(--border)", background: "var(--surface-2)", color: "var(--text)" }}
-        aria-label="More actions"
-        title="More actions"
-      >
-        <MoreHorizontal size={15} />
-      </summary>
-      <div
-        className="absolute right-0 top-10 z-20 w-52 overflow-hidden rounded-xl border p-1 shadow-lg"
-        style={{ borderColor: "var(--border)", background: "var(--surface)" }}
-      >
-        {items.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            disabled={item.disabled}
-            onClick={() => {
-              ref.current?.removeAttribute("open");
-              item.onClick();
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
-            style={{ color: "var(--text)" }}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
-      </div>
-    </details>
-  );
+function readPersistedBatchState(): PersistedBatchState {
+  try {
+    const raw = sessionStorage.getItem(BATCH_STATE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PersistedBatchState;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
-
 
 function upsertRun(list: BatchRun[], run: BatchRun): BatchRun[] {
   const index = list.findIndex((item) => item.id === run.id);
@@ -133,7 +110,7 @@ function upsertRun(list: BatchRun[], run: BatchRun): BatchRun[] {
   return next;
 }
 
-function andActive(run: BatchRun): boolean {
+function isLiveRun(run: BatchRun): boolean {
   return run.status === "queued" || run.status === "running";
 }
 
@@ -142,16 +119,9 @@ function shortTaskLabel(task?: string): string {
 }
 
 function categorySummary(category: CategoryValue): string {
-  const classes = category.classes
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-  const parts = [
-    category.strategy.charAt(0).toUpperCase() + category.strategy.slice(1),
-  ];
-  if (category.preset && category.preset !== "Custom / Blank") {
-    parts.push(category.preset);
-  }
+  const classes = parseClasses(category.classes);
+  const parts = [category.strategy.charAt(0).toUpperCase() + category.strategy.slice(1)];
+  if (category.preset && category.preset !== "Custom / Blank") parts.push(category.preset);
   if (category.strategy === "free") {
     parts.push(classes.length ? "domain hint" : "open vocabulary");
   } else {
@@ -161,15 +131,9 @@ function categorySummary(category: CategoryValue): string {
 }
 
 function pipelineSummary(pipeline: PipelineSettings): string {
-  const parts = [
-    `${pipeline.max_rounds} round${pipeline.max_rounds === 1 ? "" : "s"}`,
-  ];
-  if (pipeline.max_rounds > 1) {
-    parts.push(`score ≥ ${pipeline.score_threshold}`);
-  }
-  parts.push(
-    `${pipeline.concurrency} worker${pipeline.concurrency === 1 ? "" : "s"}`,
-  );
+  const parts = [`${pipeline.max_rounds} round${pipeline.max_rounds === 1 ? "" : "s"}`];
+  if (pipeline.max_rounds > 1) parts.push(`score ≥ ${pipeline.score_threshold}`);
+  parts.push(`${pipeline.concurrency} worker${pipeline.concurrency === 1 ? "" : "s"}`);
   if (pipeline.write_yolo_labels) parts.push("YOLO labels");
   return parts.join(" · ");
 }
@@ -177,9 +141,7 @@ function pipelineSummary(pipeline: PipelineSettings): string {
 function prepSummary(prep: Preprocessing): string {
   if (!prep.enabled) return "Off · model receives original image";
   const parts = [`${prep.short_edge}px edge`];
-  if (prep.contrast_method && prep.contrast_method !== "none") {
-    parts.push(prep.contrast_method);
-  }
+  if (prep.contrast_method && prep.contrast_method !== "none") parts.push(prep.contrast_method);
   if (prep.som_enabled) parts.push("SoM");
   if (prep.tiling_enabled) parts.push("tiled");
   if (prep.pad_square) parts.push("square");
@@ -188,9 +150,43 @@ function prepSummary(prep: Preprocessing): string {
 }
 
 export function BatchPage() {
-  const { settings, meta, updateSettings, reloadSettings, toast } = useApp();
+  const {
+    settings,
+    meta,
+    updateSettings,
+    toast,
+    refreshRuns: refreshGlobalRuns,
+  } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [persisted] = useState(readPersistedBatchState);
 
-  const [task, setTask] = useState<BatchTask>("free_annotation");
+  const patchSearchParams = useCallback(
+    (updates: Record<string, string | null>) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          Object.entries(updates).forEach(([key, value]) => {
+            if (value === null) next.delete(key);
+            else next.set(key, value);
+          });
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const initialTask: BatchTask = (() => {
+    const fromUrl = searchParams.get("task");
+    if (fromUrl === "reclassification" || fromUrl === "free_annotation") return fromUrl;
+    if (persisted.task === "reclassification" || persisted.task === "free_annotation") {
+      return persisted.task;
+    }
+    return "free_annotation";
+  })();
+
+  const [task, setTask] = useState<BatchTask>(initialTask);
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [pipeline, setPipeline] = useState<PipelineSettings | null>(null);
   const [prep, setPrep] = useState<Preprocessing | null>(null);
@@ -199,21 +195,30 @@ export function BatchPage() {
     ...DEFAULT_RECLASS_SETTINGS,
   });
   const [imageDatasets, setImageDatasets] = useState<ManagedDataset[]>([]);
-  const [activeImageDataset, setActiveImageDataset] =
-    useState<ManagedDataset | null>(null);
+  const [activeImageDataset, setActiveImageDataset] = useState<ManagedDataset | null>(null);
   const [yoloDatasets, setYoloDatasets] = useState<ManagedDataset[]>([]);
   const [activeDataset, setActiveDataset] = useState<ManagedDataset | null>(null);
   const [sourceModes, setSourceModes] = useState<Record<BatchTask, DataSourceMode>>({
-    free_annotation: "folder",
-    reclassification: "folder",
+    free_annotation: persisted.sourceModes?.free_annotation || "folder",
+    reclassification: persisted.sourceModes?.reclassification || "folder",
   });
-  const [folderStates, setFolderStates] = useState<
-    Record<BatchTask, FolderSourceState>
-  >({
-    free_annotation: { path: "", summary: null, error: null, validating: false },
-    reclassification: { path: "", summary: null, error: null, validating: false },
+  const [folderStates, setFolderStates] = useState<Record<BatchTask, FolderSourceState>>({
+    free_annotation: {
+      path: persisted.folderPaths?.free_annotation || "",
+      summary: null,
+      error: null,
+      validating: false,
+    },
+    reclassification: {
+      path: persisted.folderPaths?.reclassification || "",
+      summary: null,
+      error: null,
+      validating: false,
+    },
   });
-  const [selectedSplit, setSelectedSplit] = useState<string>("all");
+  const [selectedSplit, setSelectedSplit] = useState<string>(
+    persisted.selectedSplit || "all",
+  );
 
   const [run, setRun] = useState<BatchRun | null>(null);
   const [history, setHistory] = useState<BatchRun[]>([]);
@@ -225,10 +230,45 @@ export function BatchPage() {
   const [roundSel, setRoundSel] = useState<string>("best");
   const [detailOpen, setDetailOpen] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
+  const [boxes, setBoxes] = useState<Record<string, BatchBoxOverlay[]>>({});
+  const [followingLive, setFollowingLive] = useState<boolean>(
+    !searchParams.get("run"),
+  );
 
-  const detailStemRef = useRef<string | null>(null);
-  detailStemRef.current = activeStem;
-  const followLiveRef = useRef(true);
+  const initialRunIdRef = useRef<string | null>(searchParams.get("run"));
+  const detailCacheRef = useRef<Map<string, ImageDetail>>(new Map());
+  const detailSeqRef = useRef(0);
+  const followLiveRef = useRef(!searchParams.get("run"));
+
+  const setFollowLive = useCallback((value: boolean) => {
+    followLiveRef.current = value;
+    setFollowingLive(value);
+  }, []);
+
+  // keep URL in sync with the task tab
+  useEffect(() => {
+    patchSearchParams({ task });
+  }, [task, patchSearchParams]);
+
+  // persist source configuration for the browser session
+  useEffect(() => {
+    try {
+      const state: PersistedBatchState = {
+        task,
+        sourceModes,
+        folderPaths: {
+          free_annotation: folderStates.free_annotation.path,
+          reclassification: folderStates.reclassification.path,
+        },
+        selectedSplit,
+        imageDatasetId: activeImageDataset?.id ?? null,
+        yoloDatasetId: activeDataset?.id ?? null,
+      };
+      sessionStorage.setItem(BATCH_STATE_KEY, JSON.stringify(state));
+    } catch {
+      /* ignore storage failures */
+    }
+  }, [task, sourceModes, folderStates, selectedSplit, activeImageDataset?.id, activeDataset?.id]);
 
   const refreshRuns = useCallback(async () => {
     try {
@@ -248,6 +288,7 @@ export function BatchPage() {
           const updated = runs.find((item) => item.id === prev.id);
           return updated ? { ...prev, ...updated } : prev;
         }
+        if (initialRunIdRef.current) return prev;
         return active || queued[0] || null;
       });
       return runs;
@@ -268,8 +309,11 @@ export function BatchPage() {
       .then((res) => {
         setImageDatasets(res.datasets);
         setActiveImageDataset((prev) => {
-          if (prev) {
-            return res.datasets.find((item) => item.id === prev.id) ?? prev;
+          if (prev) return res.datasets.find((item) => item.id === prev.id) ?? prev;
+          const saved = persisted.imageDatasetId;
+          if (saved) {
+            const match = res.datasets.find((item) => item.id === saved);
+            if (match) return match;
           }
           return res.datasets[0] ?? null;
         });
@@ -279,15 +323,43 @@ export function BatchPage() {
       .then((res) => {
         setYoloDatasets(res.datasets);
         setActiveDataset((prev) => {
-          if (prev) {
-            return res.datasets.find((item) => item.id === prev.id) ?? prev;
+          if (prev) return res.datasets.find((item) => item.id === prev.id) ?? prev;
+          const saved = persisted.yoloDatasetId;
+          if (saved) {
+            const match = res.datasets.find((item) => item.id === saved);
+            if (match) return match;
           }
           return res.datasets[0] ?? null;
         });
       })
       .catch(() => undefined);
     void refreshRuns();
-  }, [refreshRuns]);
+  }, [refreshRuns, persisted.imageDatasetId, persisted.yoloDatasetId]);
+
+  // Load a run referenced by the URL once on mount.
+  useEffect(() => {
+    const id = initialRunIdRef.current;
+    if (!id) return;
+    void getRun(id)
+      .then((full) => {
+        initialRunIdRef.current = null;
+        setRun(full);
+      })
+      .catch((err) => {
+        initialRunIdRef.current = null;
+        setFollowLive(true);
+        patchSearchParams({ run: null });
+        toast(err instanceof Error ? err.message : "Could not load run.", "error");
+        void refreshRuns();
+      });
+  }, [patchSearchParams, refreshRuns, setFollowLive, toast]);
+
+  // Reflect the visible run in the URL.
+  useEffect(() => {
+    if (run?.id && searchParams.get("run") !== run.id) {
+      patchSearchParams({ run: run.id });
+    }
+  }, [run?.id, searchParams, patchSearchParams]);
 
   const activeJob = useMemo(
     () => history.find((item) => item.status === "running") || null,
@@ -304,7 +376,7 @@ export function BatchPage() {
   const watchId =
     activeJob?.id ||
     queuedJobs[0]?.id ||
-    (run && (run.status === "queued" || run.status === "running") ? run.id : null);
+    (run && isLiveRun(run) ? run.id : null);
 
   useEffect(() => {
     if (!hasLive) return;
@@ -344,51 +416,104 @@ export function BatchPage() {
           }
           window.setTimeout(() => {
             void refreshRuns();
+            void refreshGlobalRuns();
           }, 200);
         }
       },
       () => undefined,
     );
     return () => stop?.();
-  }, [watchId, refreshRuns, toast]);
+  }, [watchId, refreshRuns, refreshGlobalRuns, toast]);
+
+  const loadDetail = useCallback(
+    async (id: string, stem: string, round: string, showDrawer: boolean, force = false) => {
+      const key = `${id}:${stem}:${round}`;
+      if (force) detailCacheRef.current.delete(key);
+      const cached = force ? undefined : detailCacheRef.current.get(key);
+      if (cached) {
+        detailSeqRef.current += 1;
+        setDetail(cached);
+        setDetailLoading(false);
+        if (showDrawer) setDetailOpen(true);
+        return;
+      }
+      const seq = ++detailSeqRef.current;
+      setDetailLoading(true);
+      if (showDrawer) setDetailOpen(true);
+      try {
+        const result = await getImageDetail(id, stem, round);
+        if (detailCacheRef.current.size > 120) {
+          const firstKey = detailCacheRef.current.keys().next().value;
+          if (firstKey) detailCacheRef.current.delete(firstKey);
+        }
+        detailCacheRef.current.set(key, result);
+        if (seq === detailSeqRef.current) {
+          setDetail(result);
+        }
+      } catch (err) {
+        if (seq === detailSeqRef.current) {
+          toast(err instanceof Error ? err.message : "Could not load image detail.", "error");
+        }
+      } finally {
+        if (seq === detailSeqRef.current) setDetailLoading(false);
+      }
+    },
+    [toast],
+  );
 
   // Refresh the open detail when its image finishes.
   useEffect(() => {
-    if (!run || !activeStem) return;
+    if (!run || !activeStem || !detailOpen) return;
     const info = run.images?.find((img) => img.stem === activeStem);
     if (info?.state === "done") {
-      void loadDetail(run.id, activeStem, roundSel, false);
+      void loadDetail(run.id, activeStem, roundSel, false, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.done, run?.status, run?.id]);
 
   // Reset the open image detail whenever the visible run changes.
   useEffect(() => {
+    detailSeqRef.current += 1;
     setDetail(null);
+    setDetailLoading(false);
     setDetailOpen(false);
     setActiveStem(null);
+    setRoundSel("best");
   }, [run?.id]);
 
-  const loadDetail = useCallback(
-    async (id: string, stem: string, round: string, showDrawer: boolean) => {
-      setDetailLoading(true);
-      try {
-        const result = await getImageDetail(id, stem, round);
-        setDetail(result);
-        if (showDrawer) setDetailOpen(true);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : "Could not load image detail.", "error");
-      } finally {
-        setDetailLoading(false);
-      }
-    },
-    [toast],
-  );
+  // Fetch normalized boxes for annotated grid thumbnails.
+  useEffect(() => {
+    if (!run?.id || run.task === "reclassification") {
+      setBoxes({});
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void getRunBoxes(run.id)
+        .then((res) => {
+          if (!cancelled) setBoxes(res.boxes || {});
+        })
+        .catch(() => undefined);
+    };
+    load();
+    if (isLiveRun(run)) {
+      const timer = window.setInterval(load, 2500);
+      return () => {
+        cancelled = true;
+        window.clearInterval(timer);
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [run?.id, run?.task, run?.done, run?.status]);
 
   const openStem = (stem: string) => {
+    if (!run) return;
+    if (stem !== activeStem) setDetail(null);
     setActiveStem(stem);
     setRoundSel("best");
-    if (run) void loadDetail(run.id, stem, "best", true);
+    void loadDetail(run.id, stem, "best", true);
   };
 
   const changeRound = (round: string) => {
@@ -466,8 +591,7 @@ export function BatchPage() {
         "success",
       );
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not validate folder.";
+      const message = err instanceof Error ? err.message : "Could not validate folder.";
       setFolderStates((prev) => ({
         ...prev,
         [targetTask]: {
@@ -483,16 +607,10 @@ export function BatchPage() {
 
   const handleDatasetImported = useCallback((dataset: ManagedDataset) => {
     if (dataset.kind === "yolo") {
-      setYoloDatasets((prev) => [
-        dataset,
-        ...prev.filter((item) => item.id !== dataset.id),
-      ]);
+      setYoloDatasets((prev) => [dataset, ...prev.filter((item) => item.id !== dataset.id)]);
       setActiveDataset(dataset);
     } else {
-      setImageDatasets((prev) => [
-        dataset,
-        ...prev.filter((item) => item.id !== dataset.id),
-      ]);
+      setImageDatasets((prev) => [dataset, ...prev.filter((item) => item.id !== dataset.id)]);
       setActiveImageDataset(dataset);
     }
     setSelectedSplit("all");
@@ -503,16 +621,12 @@ export function BatchPage() {
       setYoloDatasets((prev) =>
         prev.map((item) => (item.id === dataset.id ? dataset : item)),
       );
-      setActiveDataset((prev) =>
-        prev && prev.id === dataset.id ? dataset : prev,
-      );
+      setActiveDataset((prev) => (prev && prev.id === dataset.id ? dataset : prev));
     } else {
       setImageDatasets((prev) =>
         prev.map((item) => (item.id === dataset.id ? dataset : item)),
       );
-      setActiveImageDataset((prev) =>
-        prev && prev.id === dataset.id ? dataset : prev,
-      );
+      setActiveImageDataset((prev) => (prev && prev.id === dataset.id ? dataset : prev));
     }
     setSelectedSplit((prev) => {
       if (prev === "all" || dataset.kind !== "yolo") return prev;
@@ -533,16 +647,13 @@ export function BatchPage() {
 
   const currentFolder = folderStates[task];
   const currentSourceMode = sourceModes[task];
-  const currentDataset =
-    task === "reclassification" ? activeDataset : activeImageDataset;
-  const currentDatasets =
-    task === "reclassification" ? yoloDatasets : imageDatasets;
+  const currentDataset = task === "reclassification" ? activeDataset : activeImageDataset;
+  const currentDatasets = task === "reclassification" ? yoloDatasets : imageDatasets;
   const currentSourceSummary =
     currentSourceMode === "folder" ? currentFolder.summary : currentDataset;
   const selectedSplitStat =
     currentSourceSummary && task === "reclassification" && selectedSplit !== "all"
-      ? currentSourceSummary.splits.find((item) => item.name === selectedSplit) ??
-        null
+      ? currentSourceSummary.splits.find((item) => item.name === selectedSplit) ?? null
       : null;
   const selectedSourceImages = selectedSplitStat
     ? selectedSplitStat.eligible_images
@@ -550,6 +661,47 @@ export function BatchPage() {
   const selectedSourceBoxes = selectedSplitStat
     ? selectedSplitStat.total_boxes
     : currentSourceSummary?.total_boxes ?? 0;
+
+  const preflight = useMemo<string | null>(() => {
+    if (task === "reclassification") {
+      const mode = sourceModes.reclassification;
+      const folder = folderStates.reclassification;
+      if (mode === "folder") {
+        if (!folder.path.trim()) return "Enter a server YOLO folder path first.";
+        if (folder.validating) return "Validating folder…";
+        if (!folder.summary) return "Validate the folder to load its images and boxes.";
+      } else if (!activeDataset) {
+        return "Import and validate a YOLO dataset first.";
+      }
+      return null;
+    }
+    const mode = sourceModes.free_annotation;
+    const folder = folderStates.free_annotation;
+    if (mode === "folder") {
+      if (!folder.path.trim()) return "Enter a server image folder path first.";
+      if (folder.validating) return "Validating folder…";
+      if (!folder.summary) return "Validate the folder to load its images.";
+    } else if (!activeImageDataset) {
+      return "Import and validate an image dataset first.";
+    }
+    if (settings?.endpoint_mode === "decisions") {
+      if (!category || category.strategy === "free") {
+        return "Decision models require Strict or Hybrid categories.";
+      }
+      if (!parseClasses(category.classes).length) {
+        return "Decision models need at least one explicit category.";
+      }
+    }
+    return null;
+  }, [
+    task,
+    sourceModes,
+    folderStates,
+    activeDataset,
+    activeImageDataset,
+    settings?.endpoint_mode,
+    category,
+  ]);
 
   const startReclassRun = async () => {
     if (!meta || starting) return;
@@ -576,10 +728,11 @@ export function BatchPage() {
           ? `Folder · ${folder.summary?.name || "YOLO folder"}`
           : `Dataset · ${activeDataset?.name || "YOLO dataset"}`,
       });
-      followLiveRef.current = true;
+      setFollowLive(true);
       setHistory((prev) => upsertRun(prev, res.run));
       setRun(res.run.status === "running" ? res.run : activeJob || res.run);
       void refreshRuns();
+      void refreshGlobalRuns();
     } catch (err) {
       toast(
         err instanceof Error ? err.message : "Could not start reclassification.",
@@ -597,11 +750,7 @@ export function BatchPage() {
     if (!category || !pipeline || !prep || !settings) return false;
     setStarting(true);
     try {
-      await updateSettings({
-        categories: category,
-        pipeline,
-        preprocessing: prep,
-      });
+      await updateSettings({ categories: category, pipeline, preprocessing: prep });
       const res = await startBatch({
         ...source,
         label,
@@ -619,16 +768,14 @@ export function BatchPage() {
         write_yolo_labels: pipeline.write_yolo_labels,
         preprocessing: { ...prep, enabled: prep.enabled },
       });
-      followLiveRef.current = true;
+      setFollowLive(true);
       setHistory((prev) => upsertRun(prev, res.run));
       setRun(res.run.status === "running" ? res.run : activeJob || res.run);
       void refreshRuns();
+      void refreshGlobalRuns();
       return true;
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : "Could not start batch.",
-        "error",
-      );
+      toast(err instanceof Error ? err.message : "Could not start batch.", "error");
       return false;
     } finally {
       setStarting(false);
@@ -636,6 +783,10 @@ export function BatchPage() {
   };
 
   const start = async () => {
+    if (preflight) {
+      toast(preflight, "error");
+      return;
+    }
     if (task === "reclassification") {
       await startReclassRun();
       return;
@@ -668,18 +819,20 @@ export function BatchPage() {
       const res = await cancelBatch(id);
       toast(res.message, res.ok ? "info" : "error");
       await refreshRuns();
+      void refreshGlobalRuns();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not cancel queued batch.", "error");
     }
   };
 
   const cancel = async () => {
-    const target = activeJob || (run && andActive(run) ? run : null);
+    const target = activeJob || (run && isLiveRun(run) ? run : null);
     if (!target) return;
     try {
       const res = await cancelBatch(target.id);
       toast(res.message, res.ok ? "info" : "error");
       void refreshRuns();
+      void refreshGlobalRuns();
     } catch (err) {
       toast(err instanceof Error ? err.message : "Cancel failed.", "error");
     }
@@ -687,19 +840,21 @@ export function BatchPage() {
 
   const selectHistoryRun = (id: string) => {
     if (!id || id === run?.id) return;
-    followLiveRef.current = false;
-    setDetail(null);
-    setDetailOpen(false);
-    setActiveStem(null);
+    setFollowLive(false);
     void getRun(id)
       .then((full) => setRun(full))
       .catch((err) => toast(err instanceof Error ? err.message : "Could not load run.", "error"));
   };
 
+  const followLive = () => {
+    setFollowLive(true);
+    void refreshRuns();
+  };
+
   const activeBatch = activeJob || (run && run.status === "running" ? run : null);
   const progressJob =
     activeJob ||
-    (run && (run.status === "queued" || run.status === "running") ? run : null) ||
+    (run && isLiveRun(run) ? run : null) ||
     queuedJobs[0] ||
     null;
   const progressPct =
@@ -725,6 +880,10 @@ export function BatchPage() {
       );
   }, [history, run]);
 
+  const stemIndex = activeStem ? stems.indexOf(activeStem) : -1;
+  const position =
+    stemIndex >= 0 ? { index: stemIndex, total: stems.length } : null;
+
   if (!settings || !meta || !category || !pipeline || !prep) {
     return (
       <div className="flex min-h-[40vh] items-center justify-center">
@@ -747,6 +906,9 @@ export function BatchPage() {
     a.click();
     a.remove();
   };
+
+  const startLabel =
+    task === "reclassification" ? "Start reclassification" : "Start free annotation";
 
   return (
     <div className="flex flex-col gap-5">
@@ -776,9 +938,7 @@ export function BatchPage() {
                       ? "Validate a YOLO folder or choose a dataset to reclassify"
                       : "Validate an image folder or choose a dataset to annotate"}
             </span>
-            {queuedJobs.length ? (
-              <Badge tone="warn">{queuedJobs.length} queued</Badge>
-            ) : null}
+            {queuedJobs.length ? <Badge tone="warn">{queuedJobs.length} queued</Badge> : null}
             {activeBatch || run ? (
               <Badge
                 tone={
@@ -797,37 +957,24 @@ export function BatchPage() {
             ) : null}
           </span>
         }
-        actions={
-          activeBatch ? (
-            <Button variant="danger" onClick={cancel}>
-              <Square size={14} /> Stop
-            </Button>
-          ) : (
-            <Button
-              onClick={() => void start()}
-              loading={starting}
-              disabled={
-                currentSourceMode === "folder"
-                  ? !currentFolder.summary || currentFolder.validating
-                  : !currentDataset
-              }
-            >
-              <Play size={15} />{" "}
-              {task === "reclassification"
-                ? "Start reclassification"
-                : "Start free annotation"}
-            </Button>
-          )
-        }
       />
 
       {progressJob ? (
         <Card className="p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold" style={{ color: "var(--muted)" }}>
-              {progressJob.status === "queued"
-                ? progressJob.message || "Waiting in queue…"
-                : `${progressJob.done} / ${progressJob.total || progressJob.planned || 0} images`}
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold" style={{ color: "var(--muted)" }}>
+              <Badge tone={progressJob.task === "reclassification" ? "info" : "accent"}>
+                {shortTaskLabel(progressJob.task)}
+              </Badge>
+              <span>
+                {progressJob.label || progressJob.message || `run_${progressJob.id}`}
+              </span>
+              <span>
+                ·{" "}
+                {progressJob.status === "queued"
+                  ? "Waiting in queue…"
+                  : `${progressJob.done} / ${progressJob.total || progressJob.planned || 0} images`}
+              </span>
             </div>
             <span className="text-xs font-bold tabular-nums" style={{ color: "var(--text)" }}>
               {progressJob.status === "queued" ? "Waiting" : `${progressPct}%`}
@@ -879,10 +1026,7 @@ export function BatchPage() {
           ) : null}
           {progressJob.logs ? (
             <details className="mt-3">
-              <summary
-                className="cursor-pointer text-[11px] font-semibold"
-                style={{ color: "var(--muted)" }}
-              >
+              <summary className="cursor-pointer text-[11px] font-semibold" style={{ color: "var(--muted)" }}>
                 Run logs
               </summary>
               <pre className="code-block scroll-thin mt-2 max-h-40 whitespace-pre-wrap">
@@ -934,84 +1078,79 @@ export function BatchPage() {
           />
 
           {task === "free_annotation" ? (
-            <>
-              <Card className="p-4">
-                <CardHeader
-                  icon={<Settings2 size={17} />}
-                  title="Free annotation settings"
-                  subtitle="Dynamic sections with one-line summaries. Values are kept when you switch tasks."
-                />
-                <div className="mt-4 flex flex-col gap-2.5">
-                  <Collapsible
-                    title="Categories"
-                    subtitle={categorySummary(category)}
-                    defaultOpen
-                    right={<Badge tone="accent">{category.strategy}</Badge>}
-                  >
-                    <CategoryPanel
-                      value={category}
-                      onChange={(patch) => setCategory({ ...category, ...patch })}
-                      meta={meta}
-                    />
-                  </Collapsible>
-
-                  <Collapsible
-                    title="Detector / judge loop"
-                    subtitle={pipelineSummary(pipeline)}
-                    right={
-                      <Badge tone={pipeline.max_rounds > 1 ? "info" : "neutral"}>
-                        {pipeline.max_rounds > 1
-                          ? `${pipeline.max_rounds} rounds`
-                          : "1 round"}
-                      </Badge>
-                    }
-                  >
-                    <PipelinePanel
-                      value={pipeline}
-                      onChange={(patch) => setPipeline({ ...pipeline, ...patch })}
-                    />
-                    <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
-                      Prompt overrides come from the{" "}
-                      <a href="/prompts" className="font-semibold underline" style={{ color: "var(--accent)" }}>
-                        Prompt Templates
-                      </a>{" "}
-                      tab ({settings.prompts.customize ? "custom prompts enabled" : "built-in prompts"}).
-                    </div>
-                  </Collapsible>
-
-                  <Collapsible
-                    title="Preprocessing"
-                    subtitle={prepSummary(prep)}
-                    right={
-                      <Badge tone={prep.enabled ? "ok" : "neutral"}>
-                        {prep.enabled ? "On" : "Off"}
-                      </Badge>
-                    }
-                  >
-                    <PreprocessingPanel
-                      value={prep}
-                      onChange={(patch) => setPrep({ ...prep, ...patch })}
-                    />
-                  </Collapsible>
-                </div>
-              </Card>
-            </>
-          ) : (
-            <>
-              <Card className="p-4">
-                <CardHeader
-                  icon={<Settings2 size={17} />}
-                  title="Reclassification settings"
-                  subtitle="Class mapping, relabel options and filters. Values are kept when you switch tasks."
-                />
-                <div className="mt-4">
-                  <ReclassSettingsPanel
-                    value={reclassSettings}
-                    onChange={updateReclassSettings}
+            <Card className="p-4">
+              <CardHeader
+                icon={<Settings2 size={17} />}
+                title="Free annotation settings"
+                subtitle="Sections keep their values when you switch tasks."
+              />
+              <div className="mt-4 flex flex-col gap-2.5">
+                <Collapsible
+                  title="Categories"
+                  subtitle={categorySummary(category)}
+                  defaultOpen
+                  right={<Badge tone="accent">{category.strategy}</Badge>}
+                >
+                  <CategoryPanel
+                    value={category}
+                    onChange={(patch) => setCategory({ ...category, ...patch })}
+                    meta={meta}
                   />
-                </div>
-              </Card>
-            </>
+                </Collapsible>
+
+                <Collapsible
+                  title="Detector / judge loop"
+                  subtitle={pipelineSummary(pipeline)}
+                  right={
+                    <Badge tone={pipeline.max_rounds > 1 ? "info" : "neutral"}>
+                      {pipeline.max_rounds > 1 ? `${pipeline.max_rounds} rounds` : "1 round"}
+                    </Badge>
+                  }
+                >
+                  <PipelinePanel
+                    value={pipeline}
+                    onChange={(patch) => setPipeline({ ...pipeline, ...patch })}
+                  />
+                  <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
+                    Prompt overrides come from the{" "}
+                    <Link
+                      to="/prompts"
+                      className="font-semibold underline"
+                      style={{ color: "var(--accent)" }}
+                    >
+                      Prompt Templates
+                    </Link>{" "}
+                    page ({settings.prompts.customize ? "custom prompts enabled" : "built-in prompts"}).
+                  </div>
+                </Collapsible>
+
+                <Collapsible
+                  title="Preprocessing"
+                  subtitle={prepSummary(prep)}
+                  right={
+                    <Badge tone={prep.enabled ? "ok" : "neutral"}>
+                      {prep.enabled ? "On" : "Off"}
+                    </Badge>
+                  }
+                >
+                  <PreprocessingPanel
+                    value={prep}
+                    onChange={(patch) => setPrep({ ...prep, ...patch })}
+                  />
+                </Collapsible>
+              </div>
+            </Card>
+          ) : (
+            <Card className="p-4">
+              <CardHeader
+                icon={<Settings2 size={17} />}
+                title="Reclassification settings"
+                subtitle="Class mapping, relabel options and filters. Values are kept when you switch tasks."
+              />
+              <div className="mt-4">
+                <ReclassSettingsPanel value={reclassSettings} onChange={updateReclassSettings} />
+              </div>
+            </Card>
           )}
         </div>
 
@@ -1029,7 +1168,7 @@ export function BatchPage() {
                       ? "Relabeling boxes live…"
                       : `${run.files_count ?? run.files?.length ?? 0} relabeled label file(s)`
                   : stems.length
-                    ? `${stems.length} image(s) in this run`
+                    ? `${stems.length} image(s)${run?.label ? ` · ${run.label}` : ""}`
                     : run
                       ? run.status === "queued"
                         ? "Waiting in queue…"
@@ -1045,16 +1184,25 @@ export function BatchPage() {
                       aria-label="Run history"
                       value={run?.id || ""}
                       onChange={(e) => selectHistoryRun(e.target.value)}
-                      className="!w-auto max-w-[250px] !py-1.5 !text-xs"
+                      className="!w-auto max-w-[280px] !py-1.5 !text-xs"
                     >
                       {!run ? <option value="">Run history</option> : null}
                       {runOptions.map((item) => (
                         <option key={item.id} value={item.id}>
-                          run_{item.id} · {shortTaskLabel(item.task)} ·{" "}
-                          {item.total || item.planned || 0} img · {item.status}
+                          {formatRunOptionLabel(item)} · {item.status}
                         </option>
                       ))}
                     </Select>
+                  ) : null}
+                  {!followingLive && hasLive ? (
+                    <Button
+                      variant="ghost"
+                      className="!px-2.5 !py-1.5 text-xs"
+                      onClick={followLive}
+                      title="Follow the active run"
+                    >
+                      <Radio size={13} /> Follow live
+                    </Button>
                   ) : null}
                   <Badge
                     tone={
@@ -1083,53 +1231,15 @@ export function BatchPage() {
             <div className="mt-3">
               {isReclassRun && run ? (
                 <ReclassResults run={run} />
-              ) : stems.length ? (
-                <div className="scroll-thin grid max-h-[560px] grid-cols-2 gap-3 overflow-auto pr-1 sm:grid-cols-3">
-                  {stems.map((stem) => {
-                    const info = registry.get(stem);
-                    const m = stateMeta(info?.state);
-                    const src = run
-                      ? withToken(`/api/batch/runs/${run.id}/images/${encodeURIComponent(stem)}/source`)
-                      : "";
-                    return (
-                      <button
-                        key={stem}
-                        type="button"
-                        onClick={() => openStem(stem)}
-                        className={cx(
-                          "group overflow-hidden rounded-xl border text-left transition-shadow hover:shadow-md",
-                          activeStem === stem && "ring-2",
-                        )}
-                        style={{
-                          borderColor: "var(--border)",
-                          boxShadow:
-                            activeStem === stem
-                              ? "0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent)"
-                              : undefined,
-                        }}
-                      >
-                        <div className="relative">
-                          <img src={src} alt={stem} className="h-32 w-full object-cover" loading="lazy" />
-                          <div className="absolute left-1.5 top-1.5">
-                            <Badge tone={m.tone as "ok" | "warn" | "danger" | "neutral"}>
-                              {m.icon}
-                              {m.label}
-                            </Badge>
-                          </div>
-                        </div>
-                        <div className="px-2 py-1.5">
-                          <div className="truncate text-xs font-semibold" style={{ color: "var(--text)" }}>
-                            {stem}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--muted)" }}>
-                            <span>{info?.rounds_done ? `round ${info.rounds_done}` : "—"}</span>
-                            <span>{info?.score !== null && info?.score !== undefined ? `score ${info.score}/10` : ""}</span>
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+              ) : run && stems.length ? (
+                <BatchResultsGrid
+                  runId={run.id}
+                  stems={stems}
+                  registry={registry}
+                  boxes={boxes}
+                  activeStem={activeStem}
+                  onOpen={openStem}
+                />
               ) : run ? (
                 <div className="flex flex-col items-center gap-2 py-10">
                   <Spinner label="Waiting for the first results…" />
@@ -1150,170 +1260,77 @@ export function BatchPage() {
         </div>
       </div>
 
-      <Drawer
+      <BatchDetailDrawer
         open={detailOpen && !!detail}
+        detail={detail}
+        loading={detailLoading}
+        runId={run?.id}
+        roundSel={roundSel}
+        onRoundChange={changeRound}
+        showGrid={showGrid}
+        onShowGridChange={setShowGrid}
         onClose={() => setDetailOpen(false)}
-        title={
-          <span className="flex items-center gap-2">
-            <ScanEye size={16} style={{ color: "var(--accent)" }} />
-            <span className="truncate">{detail?.stem}</span>
-          </span>
-        }
-        actions={
-          detail ? (
-            <OverflowMenu
-              items={[
-                {
-                  label: "Copy detections JSON",
-                  icon: <Copy size={13} />,
-                  onClick: copyDetectionsJson,
-                  disabled: !selectedRoundInfo,
-                },
-                {
-                  label: "Copy raw output",
-                  icon: <Copy size={13} />,
-                  onClick: copyRawOutput,
-                  disabled: !selectedRoundInfo?.raw_text,
-                },
-              ]}
-            />
-          ) : null
-        }
-        wide
+        onPrev={() => {
+          if (stemIndex > 0) openStem(stems[stemIndex - 1]);
+        }}
+        onNext={() => {
+          if (stemIndex >= 0 && stemIndex < stems.length - 1) openStem(stems[stemIndex + 1]);
+        }}
+        position={position}
+        copyDetectionsJson={copyDetectionsJson}
+        copyRawOutput={copyRawOutput}
+      />
+
+      {/* Sticky setup action bar */}
+      <div
+        className={cx(
+          "sticky bottom-[68px] z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-lg backdrop-blur-md lg:bottom-4",
+        )}
+        style={{
+          borderColor: "var(--border)",
+          background: "color-mix(in srgb, var(--surface) 92%, transparent)",
+        }}
       >
-        {detailLoading || !detail ? (
-          <div className="flex min-h-[240px] items-center justify-center">
-            <Spinner label="Loading detection detail…" />
+        {activeBatch ? (
+          <div className="flex min-w-0 items-center gap-2 text-xs" style={{ color: "var(--text-soft)" }}>
+            <RefreshCw size={15} className="animate-spin" style={{ color: "var(--accent)" }} />
+            <span className="truncate">
+              {activeBatch.message} · {activeBatch.done}/{activeBatch.total || activeBatch.planned || 0} done
+            </span>
+          </div>
+        ) : preflight ? (
+          <div className="flex min-w-0 items-start gap-2 text-xs" style={{ color: "var(--warn-fg)" }}>
+            <AlertCircle size={15} className="mt-0.5 shrink-0" />
+            <span>{preflight}</span>
           </div>
         ) : (
-          <div className="flex flex-col gap-4 lg:flex-row">
-            <div className="min-w-0 flex-1">
-              <DetectionViewer
-                imageUrl={withToken(
-                  `/api/batch/runs/${run?.id}/images/${encodeURIComponent(detail.stem)}/source?round=${roundSel}&grid=${showGrid ? "true" : "false"}`,
-                )}
-                annotations={detail.annotations}
-                width={detail.width}
-                height={detail.height}
-                title="Annotated result"
-              />
-            </div>
-            <div className="flex w-full flex-col gap-3 lg:w-[320px]">
-              <div className="grid grid-cols-2 gap-2">
-                <div className="panel-flat px-3 py-2">
-                  <div className="label mb-0">Detections</div>
-                  <div className="text-lg font-extrabold" style={{ color: "var(--text)" }}>
-                    {detail.detections_count}
-                  </div>
-                </div>
-                <div className="panel-flat px-3 py-2">
-                  <div className="label mb-0">Size</div>
-                  <div className="text-sm font-extrabold" style={{ color: "var(--text)" }}>
-                    {detail.width}×{detail.height}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <div className="label">Round</div>
-                <Segmented
-                  value={roundSel}
-                  onChange={changeRound}
-                  options={[
-                    { value: "best", label: "Best" },
-                    ...detail.rounds.map((r) => ({
-                      value: String(r.round),
-                      label: `R${r.round} · ${r.score}`,
-                    })),
-                  ]}
-                />
-              </div>
-
-              <div
-                className="rounded-lg border px-3 py-2"
-                style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
-              >
-                <Toggle
-                  checked={showGrid}
-                  onChange={setShowGrid}
-                  label="Show coordinate grid"
-                  hint="Overlay the preprocessing grid on the source image."
-                />
-              </div>
-
-              <div className="scroll-thin flex max-h-[280px] flex-col gap-2 overflow-auto">
-                {detail.rounds.map((r) => (
-                  <div
-                    key={r.round}
-                    className="rounded-lg border px-3 py-2"
-                    style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
-                        Round {r.round}
-                      </span>
-                      <Badge tone={r.score >= 8 ? "ok" : r.score >= 5 ? "warn" : "danger"}>
-                        {r.score}/10
-                      </Badge>
-                    </div>
-                    <div className="mt-1 text-[11px]" style={{ color: "var(--muted)" }}>
-                      {r.detections_count ?? 0} detection(s)
-                    </div>
-                    {r.feedback ? (
-                      <div className="mt-1 line-clamp-4 text-[11px]" style={{ color: "var(--text-soft)" }}>
-                        {r.feedback}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-                {detail.rounds.length === 0 ? (
-                  <div className="text-xs" style={{ color: "var(--muted)" }}>
-                    No round history recorded.
-                  </div>
-                ) : null}
-              </div>
-
-              {selectedRoundInfo ? (
-                <details
-                  className="rounded-lg border px-3 py-2"
-                  style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
-                >
-                  <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--text)" }}>
-                    Raw diagnostics · round {selectedRoundInfo.round}
-                  </summary>
-                  {selectedRoundInfo.parse_error ? (
-                    <div
-                      className="mt-2 rounded-md px-2 py-1.5 text-[11px]"
-                      style={{ background: "color-mix(in srgb, var(--danger) 14%, transparent)", color: "var(--text)" }}
-                    >
-                      <div className="font-bold">Parse error</div>
-                      <div className="break-words">{selectedRoundInfo.parse_error}</div>
-                    </div>
-                  ) : null}
-                  <div className="label mt-2">Detector raw output</div>
-                  <pre className="code-block scroll-thin mt-1 max-h-32 overflow-auto whitespace-pre-wrap text-[11px]">
-                    {selectedRoundInfo.raw_text || "(no raw response recorded)"}
-                  </pre>
-                </details>
-              ) : null}
-
-              {selectedRoundInfo ? (
-                <details
-                  className="rounded-lg border px-3 py-2"
-                  style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
-                >
-                  <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--text)" }}>
-                    Detections JSON · round {selectedRoundInfo.round}
-                  </summary>
-                  <pre className="code-block scroll-thin mt-1 max-h-44 overflow-auto whitespace-pre-wrap text-[11px]">
-                    {JSON.stringify(selectedRoundInfo.detections || [], null, 2)}
-                  </pre>
-                </details>
-              ) : null}
-            </div>
+          <div className="flex min-w-0 items-start gap-2 text-xs" style={{ color: "var(--text-soft)" }}>
+            <CheckCircle2 size={15} className="mt-0.5 shrink-0" style={{ color: "var(--ok-fg)" }} />
+            <span>
+              Ready · {currentSourceSummary?.name || "source"} · {selectedSourceImages} image(s)
+              {task === "reclassification" && selectedSourceBoxes
+                ? ` · ${selectedSourceBoxes} box(es)`
+                : ""}
+            </span>
           </div>
         )}
-      </Drawer>
+        <div className="flex items-center gap-2">
+          {activeBatch ? (
+            <Button variant="danger" onClick={() => void cancel()}>
+              <Square size={14} /> Stop
+            </Button>
+          ) : (
+            <Button
+              onClick={() => void start()}
+              loading={starting}
+              disabled={!!preflight}
+              title={preflight || startLabel}
+            >
+              <Play size={15} /> {startLabel}
+            </Button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

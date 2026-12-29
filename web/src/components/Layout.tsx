@@ -16,8 +16,9 @@ import {
 } from "lucide-react";
 import { useApp } from "../state/AppContext";
 import { cx } from "../lib/format";
-import { ServerHealthBadge } from "./ServerHealthBadge";
+import { EndpointChip } from "./ServerHealthBadge";
 import { TunnelBadge } from "./TunnelBadge";
+import { RunActivityChip } from "./RunActivityChip";
 import { IconButton } from "./ui";
 
 const NAV_GROUPS = [
@@ -45,6 +46,10 @@ const NAV_GROUPS = [
 ];
 
 const NAV = NAV_GROUPS.flatMap((group) => group.items);
+
+function matchesPath(pathname: string, to: string): boolean {
+  return pathname === to || pathname.startsWith(`${to}/`);
+}
 
 function Brand() {
   return (
@@ -81,6 +86,7 @@ function Toasts() {
         return (
           <div
             key={t.id}
+            role={t.kind === "error" ? "alert" : "status"}
             className="pointer-events-auto flex animate-fade-in items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg"
             style={{
               background: "var(--surface)",
@@ -109,7 +115,15 @@ export function Layout() {
   const { authRequired, onLogout, theme, toggleTheme } = useApp();
   const location = useLocation();
   const [drawer, setDrawer] = useState(false);
-  const active = NAV.find((item) => location.pathname.startsWith(item.to)) || NAV[0];
+  const active = NAV.find((item) => matchesPath(location.pathname, item.to)) || NAV[0];
+  const ActiveIcon = active.icon;
+  const livePaths = ["/realtime", "/realtime-draw"];
+  const onLive = livePaths.some((p) => matchesPath(location.pathname, p));
+  const onWorkspace =
+    matchesPath(location.pathname, "/batch") ||
+    matchesPath(location.pathname, "/draw") ||
+    onLive;
+  const moreActive = !onWorkspace;
 
   useEffect(() => {
     setDrawer(false);
@@ -160,15 +174,13 @@ export function Layout() {
       </nav>
       <div className="flex items-center justify-between gap-2 border-t pt-3" style={{ borderColor: "var(--border)" }}>
         <span className="px-1 text-[10px] leading-tight" style={{ color: "var(--muted)" }}>
-          React console
-          <br />
-          Cloudflare-ready
+          Workspace settings
         </span>
         <div className="flex items-center gap-1.5">
           <IconButton
             onClick={toggleTheme}
             aria-label="Toggle light and dark theme"
-            title="Toggle light and dark theme"
+            title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
           >
             {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
           </IconButton>
@@ -195,11 +207,11 @@ export function Layout() {
         <div className="fixed inset-0 z-40 lg:hidden">
           <div
             className="absolute inset-0"
-            style={{ background: "rgba(0,0,0,0.45)" }}
+            style={{ background: "rgba(0,0,0,0.5)" }}
             onClick={() => setDrawer(false)}
           />
           <aside
-            className="absolute left-0 top-0 h-full w-[276px] border-r shadow-2xl"
+            className="animate-fade-in absolute left-0 top-0 h-full w-[276px] border-r shadow-2xl"
             style={{ borderColor: "var(--border)", background: "var(--surface)" }}
           >
             <div className="flex justify-end p-2">
@@ -221,30 +233,27 @@ export function Layout() {
           }}
         >
           <button
-            className="flex h-8 w-8 items-center justify-center rounded-lg lg:hidden"
+            type="button"
+            className="flex h-9 w-9 items-center justify-center rounded-lg lg:hidden"
             onClick={() => setDrawer(true)}
             aria-label="Open menu"
             style={{ background: "var(--surface-2)", color: "var(--text)" }}
           >
             <Menu size={18} />
           </button>
-          <div className="min-w-0 flex-1">
-            <div
-              className="flex items-center gap-1.5 truncate text-[11px] font-semibold uppercase tracking-[0.14em]"
-              style={{ color: "var(--muted)" }}
-            >
-              <span>Console</span>
-              <span style={{ color: "var(--border-strong)" }}>/</span>
-              <span className="truncate" style={{ color: "var(--text)" }}>
-                {active.title}
-              </span>
-            </div>
+          <div
+            className="hidden min-w-0 flex-1 items-center gap-2 text-sm font-semibold sm:flex"
+            style={{ color: "var(--text)" }}
+          >
+            <ActiveIcon size={16} style={{ color: "var(--accent)" }} />
+            <span className="truncate">{active.title}</span>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <TunnelBadge />
-            <div className="hidden items-center sm:flex">
-              <ServerHealthBadge />
+          <div className="flex flex-1 items-center justify-end gap-1.5 sm:flex-none sm:justify-start sm:gap-2">
+            <RunActivityChip />
+            <div className="hidden sm:block">
+              <EndpointChip />
             </div>
+            <TunnelBadge />
             <IconButton
               className="lg:hidden"
               onClick={toggleTheme}
@@ -262,31 +271,46 @@ export function Layout() {
       </div>
 
       <nav
-        className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t px-1 py-1.5 backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t px-1 py-1 backdrop-blur-md lg:hidden"
         style={{
           borderColor: "var(--border)",
           background: "color-mix(in srgb, var(--surface) 94%, transparent)",
         }}
-        aria-label="Bottom navigation"
+        aria-label="Primary navigation"
       >
-        {NAV.map((item) => {
+        {NAV.slice(0, 3).map((item) => {
           const Icon = item.icon;
+          const isActive =
+            item.to === "/realtime"
+              ? onLive
+              : matchesPath(location.pathname, item.to);
           return (
             <NavLink
               key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                cx(
-                  "flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors",
-                  isActive ? "text-[var(--accent)]" : "text-[var(--muted)]",
-                )
-              }
+              to={item.to === "/realtime" && location.pathname.startsWith("/realtime-draw") ? "/realtime-draw" : item.to}
+              className={cx(
+                "flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition-colors",
+                isActive ? "text-[var(--accent-fg)]" : "text-[var(--muted)]",
+              )}
+              style={isActive ? { background: "var(--accent-soft)" } : undefined}
             >
-              <Icon size={18} />
+              <Icon size={19} />
               <span className="truncate">{item.short}</span>
             </NavLink>
           );
         })}
+        <button
+          type="button"
+          onClick={() => setDrawer(true)}
+          className={cx(
+            "flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold",
+            moreActive ? "text-[var(--accent-fg)]" : "text-[var(--muted)]",
+          )}
+          style={moreActive ? { background: "var(--accent-soft)" } : undefined}
+        >
+          <Menu size={19} />
+          <span className="truncate">More</span>
+        </button>
       </nav>
       <Toasts />
     </div>

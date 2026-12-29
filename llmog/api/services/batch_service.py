@@ -941,7 +941,11 @@ def _image_status(run_id: str, stem: str) -> Dict[str, Any]:
 
 
 def image_bytes(
-    run_id: str, stem: str, grid: bool = False, round_selector: str = "best"
+    run_id: str,
+    stem: str,
+    grid: bool = False,
+    round_selector: str = "best",
+    max_edge: Optional[int] = None,
 ) -> Optional[bytes]:
     payload = _image_payload(run_id, stem)
     if payload is None:
@@ -952,7 +956,91 @@ def image_bytes(
             image = media.grid_image(image, payload.get("grid") or {})
         except Exception:
             pass
-    return media.pil_to_jpeg_bytes(image, max_edge=media.MAX_VIEW_EDGE)
+    edge = (
+        media.MAX_VIEW_EDGE
+        if max_edge is None
+        else max(64, min(media.MAX_VIEW_EDGE, int(max_edge)))
+    )
+    return media.pil_to_jpeg_bytes(image, max_edge=edge)
+
+
+def _normalize_boxes(detections: Any) -> List[Dict[str, Any]]:
+    """Compact 0-1 normalized box overlays for result-grid thumbnails."""
+    if not isinstance(detections, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for det in detections[:200]:
+        if not isinstance(det, dict):
+            continue
+        bbox = det.get("bbox_2d")
+        if not bbox or len(bbox) != 4:
+            continue
+        try:
+            x1, y1, x2, y2 = (float(v) for v in bbox)
+        except (TypeError, ValueError):
+            continue
+        x1, x2 = sorted((max(0.0, min(1000.0, x1)), max(0.0, min(1000.0, x2))))
+        y1, y2 = sorted((max(0.0, min(1000.0, y1)), max(0.0, min(1000.0, y2))))
+        bw = x2 - x1
+        bh = y2 - y1
+        if bw <= 0 or bh <= 0:
+            continue
+        raw_score = det.get("score", det.get("confidence"))
+        score: Optional[float] = None
+        if raw_score is not None:
+            try:
+                sc = float(raw_score)
+                if sc > 1.0:
+                    sc = sc / 10.0 if sc <= 10 else sc / 100.0
+                score = round(max(0.0, min(1.0, sc)), 4)
+            except (TypeError, ValueError):
+                score = None
+        out.append(
+            {
+                "label": str(det.get("label") or "object"),
+                "score": score,
+                "bbox": [
+                    round(x1 / 1000.0, 4),
+                    round(y1 / 1000.0, 4),
+                    round(bw / 1000.0, 4),
+                    round(bh / 1000.0, 4),
+                ],
+            }
+        )
+    return out
+
+
+def run_boxes(run_id: str) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+    """Best-round box overlays for every stem in a run (no image decoding)."""
+    job = get_job(run_id)
+    stems: List[str] = []
+    cache: Optional[Dict[str, Any]] = None
+    if job is not None:
+        with job.lock:
+            stems = list(job.stems)
+        if job.batch_id:
+            try:
+                from interface.state import _cache_get
+
+                cache = _cache_get(job.batch_id)
+            except Exception:
+                cache = None
+    folder = paths.run_dir(run_id)
+    if not stems and folder is not None and folder.is_dir():
+        stems = _disk_stems(folder)
+    if folder is None and not stems:
+        return None
+    boxes: Dict[str, List[Dict[str, Any]]] = {}
+    for stem in stems:
+        detections: Any = None
+        if cache is not None:
+            entry = cache.get(stem) if isinstance(cache, dict) else None
+            if entry:
+                detections = entry.get("detections")
+        if not detections and folder is not None:
+            detections = _read_json(folder / stem / "best_detections.json", [])
+        boxes[stem] = _normalize_boxes(detections)
+    return boxes
 
 
 def zip_path_for(run_id: str) -> Optional[Path]:

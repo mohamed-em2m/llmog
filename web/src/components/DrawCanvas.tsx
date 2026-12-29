@@ -3,6 +3,8 @@ import {
   Brush,
   Circle,
   Eraser,
+  Hand,
+  HelpCircle,
   Image as ImageIcon,
   ImagePlus,
   Maximize,
@@ -25,7 +27,7 @@ import {
 import { cssColor, cx } from "../lib/format";
 import { Button, EmptyState, IconButton } from "./ui";
 
-type Tool = "box" | "ellipse" | "brush" | "erase";
+type Tool = "box" | "ellipse" | "brush" | "erase" | "hand";
 
 type Drawing =
   | { kind: "box" | "ellipse"; sx: number; sy: number; ex: number; ey: number }
@@ -34,11 +36,12 @@ type Drawing =
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 15;
 
-const TOOLS: { value: Tool; label: string; icon: typeof Square }[] = [
-  { value: "box", label: "Box", icon: Square },
-  { value: "ellipse", label: "Circle / ellipse", icon: Circle },
-  { value: "brush", label: "Brush", icon: Brush },
-  { value: "erase", label: "Eraser", icon: Eraser },
+const TOOLS: { value: Tool; label: string; icon: typeof Square; key: string }[] = [
+  { value: "box", label: "Box", icon: Square, key: "B" },
+  { value: "ellipse", label: "Circle / ellipse", icon: Circle, key: "O" },
+  { value: "brush", label: "Brush", icon: Brush, key: "P" },
+  { value: "erase", label: "Eraser", icon: Eraser, key: "E" },
+  { value: "hand", label: "Pan", icon: Hand, key: "H" },
 ];
 
 /**
@@ -46,8 +49,9 @@ const TOOLS: { value: Tool; label: string; icon: typeof Square }[] = [
  * data URL (or remote URL) and reports pixel-space regions drawn by the user.
  *
  * Coordinates are kept in the *natural* image pixel space so the API receives
- * the same numbers the Gradio canvas would send. Supports box, ellipse, brush
- * and eraser tools, zoom/pan, drag-drop, clipboard paste and sample loading.
+ * the same numbers the Gradio canvas would send. Supports box, ellipse, brush,
+ * eraser and pan tools, keyboard shortcuts, zoom/pan, drag-drop, clipboard
+ * paste and sample loading.
  */
 export function DrawCanvas({
   imageSrc,
@@ -61,6 +65,8 @@ export function DrawCanvas({
   canRedo,
   onUpload,
   busy,
+  height = 470,
+  embedded = false,
 }: {
   imageSrc: string | null;
   regions: Region[];
@@ -73,6 +79,8 @@ export function DrawCanvas({
   canRedo: boolean;
   onUpload: (file: File) => void;
   busy?: boolean;
+  height?: number;
+  embedded?: boolean;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -80,6 +88,9 @@ export function DrawCanvas({
   const imageRef = useRef<HTMLImageElement | null>(null);
   const panRef = useRef<{ sx: number; sy: number; panX: number; panY: number } | null>(null);
   const erasingRef = useRef(false);
+  const spaceRef = useRef(false);
+  const historyRef = useRef({ onUndo, onRedo, onClear, onRemove, canUndo, canRedo });
+  historyRef.current = { onUndo, onRedo, onClear, onRemove, canUndo, canRedo };
 
   const [natural, setNatural] = useState({ w: 0, h: 0 });
   const [loaded, setLoaded] = useState(false);
@@ -87,16 +98,24 @@ export function DrawCanvas({
   const [tool, setTool] = useState<Tool>("box");
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const [panning, setPanning] = useState(false);
+  const [spaceDown, setSpaceDown] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
   const [themeTick, setThemeTick] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
 
   useEffect(() => {
     const observer = new MutationObserver(() => setThemeTick((n) => n + 1));
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (selectedId && !regions.some((r) => r.id === selectedId)) setSelectedId(null);
+  }, [regions, selectedId]);
 
   useEffect(() => {
     if (!imageSrc) {
@@ -162,6 +181,7 @@ export function DrawCanvas({
     const accent = cssColor("--accent", "#16a34a");
     const accentInk = cssColor("--accent-ink", "#ffffff");
     const accent2 = cssColor("--accent-2", "#15803d");
+    const danger = cssColor("--danger", "#dc2626");
     const canvasBg = cssColor("--canvas-bg", "#f1f5f3");
     ctx.fillStyle = canvasBg;
     ctx.fillRect(0, 0, cw, ch);
@@ -174,7 +194,7 @@ export function DrawCanvas({
 
     ctx.save();
     ctx.lineWidth = 2;
-    ctx.font = "12px Inter, sans-serif";
+    ctx.font = "12px Inter Variable, Inter, sans-serif";
     ctx.textBaseline = "top";
 
     const drawLabel = (lx: number, ly: number, text: string) => {
@@ -190,13 +210,23 @@ export function DrawCanvas({
       const y = oy + region.y1 * scale;
       const rw = (region.x2 - region.x1) * scale;
       const rh = (region.y2 - region.y1) * scale;
-      ctx.strokeStyle = accent;
-      ctx.fillStyle = accent;
-      ctx.lineWidth = 2;
+      const isSelected = selectedId === region.id;
+      const isHovered = hoverId === region.id && tool === "erase";
+      ctx.strokeStyle = isHovered ? danger : accent;
+      ctx.fillStyle = isHovered ? danger : accent;
+      ctx.lineWidth = isSelected ? 3 : 2;
       if (region.kind === "ellipse") {
-        ctx.globalAlpha = 0.16;
+        ctx.globalAlpha = isSelected ? 0.24 : 0.16;
         ctx.beginPath();
-        ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(rw / 2, 0.5), Math.max(rh / 2, 0.5), 0, 0, Math.PI * 2);
+        ctx.ellipse(
+          x + rw / 2,
+          y + rh / 2,
+          Math.max(rw / 2, 0.5),
+          Math.max(rh / 2, 0.5),
+          0,
+          0,
+          Math.PI * 2,
+        );
         ctx.fill();
         ctx.globalAlpha = 1;
         ctx.stroke();
@@ -211,10 +241,17 @@ export function DrawCanvas({
         ctx.lineWidth = Math.max(2, 3 * Math.sqrt(view.zoom));
         ctx.stroke();
       } else {
-        ctx.globalAlpha = 0.16;
+        ctx.globalAlpha = isSelected ? 0.24 : 0.16;
         ctx.fillRect(x, y, rw, rh);
         ctx.globalAlpha = 1;
         ctx.strokeRect(x, y, rw, rh);
+      }
+      if (isSelected) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - 3, y - 3, rw + 6, rh + 6);
+        ctx.restore();
       }
       drawLabel(x, y, String(index + 1));
     });
@@ -241,7 +278,15 @@ export function DrawCanvas({
         if (drawing.kind === "ellipse") {
           ctx.globalAlpha = 0.12;
           ctx.beginPath();
-          ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(rw / 2, 0.5), Math.max(rh / 2, 0.5), 0, 0, Math.PI * 2);
+          ctx.ellipse(
+            x + rw / 2,
+            y + rh / 2,
+            Math.max(rw / 2, 0.5),
+            Math.max(rh / 2, 0.5),
+            0,
+            0,
+            Math.PI * 2,
+          );
           ctx.fill();
           ctx.globalAlpha = 1;
           ctx.stroke();
@@ -255,7 +300,7 @@ export function DrawCanvas({
       }
     }
     ctx.restore();
-  }, [drawing, natural, regions, themeTick, transform, view.zoom]);
+  }, [drawing, hoverId, natural, regions, selectedId, themeTick, tool, transform, view.zoom]);
 
   useEffect(() => {
     draw();
@@ -327,6 +372,75 @@ export function DrawCanvas({
     return () => window.removeEventListener("paste", onPaste);
   }, [onUpload]);
 
+  // Keyboard shortcuts (ignored while typing in form fields).
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el.isContentEditable
+      );
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTyping(e.target)) return;
+      const meta = e.ctrlKey || e.metaKey;
+      if (e.code === "Space") {
+        if (!spaceRef.current) {
+          spaceRef.current = true;
+          setSpaceDown(true);
+        }
+        if (document.activeElement === wrapRef.current) e.preventDefault();
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (historyRef.current.canRedo) historyRef.current.onRedo();
+        } else if (historyRef.current.canUndo) {
+          historyRef.current.onUndo();
+        }
+        return;
+      }
+      if (meta && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        if (historyRef.current.canRedo) historyRef.current.onRedo();
+        return;
+      }
+      if (meta) return;
+      const key = e.key.toLowerCase();
+      if (key === "b") setTool("box");
+      else if (key === "o") setTool("ellipse");
+      else if (key === "p") setTool("brush");
+      else if (key === "e") setTool("erase");
+      else if (key === "h") setTool("hand");
+      else if (key === "?") setShowHelp((v) => !v);
+      else if (e.key === "Delete" || e.key === "Backspace") {
+        if (selectedId) {
+          e.preventDefault();
+          historyRef.current.onRemove(selectedId);
+        }
+      } else if (e.key === "Escape") {
+        setSelectedId(null);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        spaceRef.current = false;
+        setSpaceDown(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [selectedId]);
+
   const toImage = (clientX: number, clientY: number) => {
     const wrap = wrapRef.current;
     if (!wrap) return { x: 0, y: 0 };
@@ -352,11 +466,13 @@ export function DrawCanvas({
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (!loaded) return;
-    if (e.button === 1) {
-      e.preventDefault();
-      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
-      panRef.current = { sx: e.clientX, sy: e.clientY, panX: view.panX, panY: view.panY };
-      setPanning(true);
+    if (e.button === 1 || tool === "hand" || spaceRef.current) {
+      if (e.button === 1) e.preventDefault();
+      if (e.button === 1 || e.button === 0) {
+        (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+        panRef.current = { sx: e.clientX, sy: e.clientY, panX: view.panX, panY: view.panY };
+        setPanning(true);
+      }
       return;
     }
     if (e.button !== 0) return;
@@ -387,10 +503,13 @@ export function DrawCanvas({
       return;
     }
     if (!loaded) return;
-    if (erasingRef.current && tool === "erase") {
+    if (tool === "erase" && !drawing) {
       const { x, y } = toImage(e.clientX, e.clientY);
       const id = hitTest(x, y);
-      if (id) onRemove(id);
+      setHoverId(id);
+      if (erasingRef.current) {
+        if (id) onRemove(id);
+      }
       return;
     }
     if (!drawing) return;
@@ -406,7 +525,7 @@ export function DrawCanvas({
     });
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent) => {
     if (panRef.current) {
       panRef.current = null;
       setPanning(false);
@@ -424,6 +543,7 @@ export function DrawCanvas({
               points: drawing.points,
             }),
           );
+          setSelectedId(null);
         }
       }
     } else {
@@ -435,6 +555,11 @@ export function DrawCanvas({
             kind: drawing.kind,
           }),
         );
+        setSelectedId(null);
+      } else {
+        // A click without a drag selects the region under the cursor.
+        const point = toImage(e.clientX, e.clientY);
+        setSelectedId(hitTest(point.x, point.y));
       }
     }
     setDrawing(null);
@@ -463,40 +588,65 @@ export function DrawCanvas({
     if (file) onUpload(file);
   };
 
+  const selectedIndex = regions.findIndex((r) => r.id === selectedId);
+  const cursor = !loaded
+    ? "default"
+    : panning
+      ? "grabbing"
+      : tool === "hand" || spaceDown
+        ? "grab"
+        : tool === "erase"
+          ? "crosshair"
+          : "crosshair";
+
   return (
-    <div className="panel flex flex-col overflow-hidden">
+    <div className={cx("flex flex-col overflow-hidden", !embedded && "panel")}>
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2"
         style={{ borderColor: "var(--border)" }}
       >
         <div className="flex items-center gap-2">
-          <span className="text-xs font-bold uppercase tracking-wider" style={{ color: "var(--muted)" }}>
+          <span
+            className="text-xs font-bold uppercase tracking-wider"
+            style={{ color: "var(--muted)" }}
+          >
             Draw regions
           </span>
           <span className="chip">{regions.length}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="segmented" style={{ padding: 3 }}>
-            {TOOLS.map(({ value, label, icon: Icon }) => (
+            {TOOLS.map(({ value, label, icon: Icon, key }) => (
               <button
                 key={value}
                 type="button"
                 className={tool === value ? "active" : ""}
                 onClick={() => setTool(value)}
-                title={label}
+                title={`${label} (${key})`}
                 aria-label={label}
+                aria-pressed={tool === value}
               >
                 <Icon size={14} />
               </button>
             ))}
           </div>
-          <IconButton onClick={onUndo} disabled={!canUndo} title="Undo">
+          <IconButton onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">
             <Undo2 size={14} />
           </IconButton>
-          <IconButton onClick={onRedo} disabled={!canRedo} title="Redo">
+          <IconButton
+            onClick={onRedo}
+            disabled={!canRedo}
+            title="Redo (Ctrl+Shift+Z)"
+            aria-label="Redo"
+          >
             <Redo2 size={14} />
           </IconButton>
-          <IconButton onClick={onClear} disabled={!regions.length} title="Clear all">
+          <IconButton
+            onClick={onClear}
+            disabled={!regions.length}
+            title="Clear all"
+            aria-label="Clear all regions"
+          >
             <Trash2 size={14} />
           </IconButton>
           <div className="segmented" style={{ padding: 3 }}>
@@ -516,10 +666,40 @@ export function DrawCanvas({
               type="button"
               onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}
               title="Fit to viewport"
-              aria-label="Fit"
+              aria-label="Fit to viewport"
             >
               <Maximize size={14} />
             </button>
+          </div>
+          <div className="relative">
+            <IconButton
+              onClick={() => setShowHelp((v) => !v)}
+              title="Keyboard shortcuts"
+              aria-label="Keyboard shortcuts"
+              active={showHelp}
+            >
+              <HelpCircle size={14} />
+            </IconButton>
+            {showHelp ? (
+              <div
+                className="panel absolute right-0 top-10 z-30 w-64 p-3 text-[11px]"
+                style={{ borderColor: "var(--border)" }}
+              >
+                <div className="mb-2 text-xs font-bold" style={{ color: "var(--text)" }}>
+                  Keyboard shortcuts
+                </div>
+                <div className="flex flex-col gap-1" style={{ color: "var(--muted)" }}>
+                  <div className="flex justify-between"><span>Box tool</span><span className="kbd">B</span></div>
+                  <div className="flex justify-between"><span>Ellipse tool</span><span className="kbd">O</span></div>
+                  <div className="flex justify-between"><span>Brush tool</span><span className="kbd">P</span></div>
+                  <div className="flex justify-between"><span>Eraser</span><span className="kbd">E</span></div>
+                  <div className="flex justify-between"><span>Pan tool</span><span className="kbd">H</span></div>
+                  <div className="flex justify-between"><span>Temporary pan</span><span className="kbd">Space</span></div>
+                  <div className="flex justify-between"><span>Undo / Redo</span><span className="kbd">Ctrl+Z</span></div>
+                  <div className="flex justify-between"><span>Delete selected</span><span className="kbd">Del</span></div>
+                </div>
+              </div>
+            ) : null}
           </div>
           <Button variant="ghost" onClick={pickFile} loading={busy} className="!px-2.5 !py-1.5 text-xs">
             <Upload size={14} /> Upload
@@ -548,16 +728,12 @@ export function DrawCanvas({
 
       <div
         ref={wrapRef}
-        className={cx("relative min-h-[300px] flex-1 touch-none")}
+        tabIndex={0}
+        aria-label="Drawing canvas"
+        className={cx("relative min-h-[300px] flex-1 touch-none outline-none")}
         style={{
-          height: 470,
-          cursor: loaded
-            ? panning
-              ? "grabbing"
-              : tool === "erase"
-                ? "not-allowed"
-                : "crosshair"
-            : "default",
+          height,
+          cursor,
           boxShadow: dragOver
             ? "0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent) inset"
             : undefined,
@@ -565,7 +741,11 @@ export function DrawCanvas({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerLeave={onPointerUp}
+        onPointerLeave={() => {
+          erasingRef.current = false;
+          setHoverId(null);
+          if (!panning) setDrawing(null);
+        }}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);
@@ -578,7 +758,11 @@ export function DrawCanvas({
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <div
               className="rounded-xl px-4 py-2 text-xs font-bold"
-              style={{ background: "var(--surface)", color: "var(--accent)", border: "1px solid var(--border)" }}
+              style={{
+                background: "var(--surface)",
+                color: "var(--accent)",
+                border: "1px solid var(--border)",
+              }}
             >
               Drop image to load
             </div>
@@ -600,7 +784,11 @@ export function DrawCanvas({
                     <Button variant="primary" onClick={pickFile}>
                       <Upload size={15} /> Choose image
                     </Button>
-                    <Button variant="ghost" onClick={() => void loadSample()} loading={loadingSample}>
+                    <Button
+                      variant="ghost"
+                      onClick={() => void loadSample()}
+                      loading={loadingSample}
+                    >
                       <ImageIcon size={15} /> Load sample
                     </Button>
                   </div>
@@ -612,13 +800,23 @@ export function DrawCanvas({
       </div>
 
       <div
-        className="flex items-center justify-between gap-2 border-t px-3 py-2 text-[11px]"
+        className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-[11px]"
         style={{ borderColor: "var(--border)", color: "var(--muted)" }}
       >
-        <span>Drag to draw · middle-drag to pan · scroll to zoom · erase mode removes regions</span>
-        <span>
-          {natural.w && natural.h ? `${natural.w} × ${natural.h}px` : "—"}
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span>
+            Drag to draw · Space or middle-drag to pan · scroll to zoom
+          </span>
+          {selectedIndex >= 0 ? (
+            <span
+              className="rounded-md px-1.5 py-0.5 font-semibold"
+              style={{ background: "var(--accent-soft)", color: "var(--accent-fg)" }}
+            >
+              Region {selectedIndex + 1} selected · Delete to remove
+            </span>
+          ) : null}
         </span>
+        <span>{natural.w && natural.h ? `${natural.w} × ${natural.h}px` : "—"}</span>
       </div>
     </div>
   );

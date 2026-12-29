@@ -68,6 +68,50 @@ def test_batch_image_detail_exposes_round_detections(monkeypatch):
     assert detail["rounds"][0]["raw_text"] == "<answer>[]</answer>"
 
 
+def test_image_bytes_respects_max_edge(monkeypatch):
+    import io
+
+    payload = {"image": Image.new("RGB", (1000, 500), color=(10, 20, 30))}
+    monkeypatch.setattr(batch_service, "_image_payload", lambda _run, _stem: payload)
+
+    data = batch_service.image_bytes("run-1", "sample", max_edge=200)
+    assert data is not None
+    with Image.open(io.BytesIO(data)) as img:
+        assert max(img.size) == 200
+
+
+def test_run_boxes_normalizes_and_clamps(tmp_path, monkeypatch):
+    stem_dir = tmp_path / "run_x" / "sample"
+    stem_dir.mkdir(parents=True)
+    (stem_dir / "best_detections.json").write_text(
+        '[{"label": "dog", "score": 8, "bbox_2d": [10, 20, 500, 600]},'
+        ' {"label": "bad", "bbox_2d": [500, 500, 500, 600]},'
+        ' {"label": "no-box"}]',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(batch_service, "get_job", lambda _run: None)
+    monkeypatch.setattr(batch_service.paths, "run_dir", lambda _run: tmp_path / "run_x")
+
+    boxes = batch_service.run_boxes("run_x")
+    assert boxes is not None
+    assert list(boxes["sample"]) == [
+        {"label": "dog", "score": 0.8, "bbox": [0.01, 0.02, 0.49, 0.58]}
+    ]
+
+
+def test_batch_boxes_endpoint_returns_map(monkeypatch):
+    monkeypatch.setattr(settings_store, "get_token", lambda: "")
+    monkeypatch.setattr(batch_service, "run_summary", lambda _run: {"id": "r1"})
+    monkeypatch.setattr(
+        batch_service, "run_boxes", lambda _run: {"a": [{"label": "x"}]}
+    )
+
+    with TestClient(app) as client:
+        res = client.get("/api/batch/runs/r1/boxes")
+    assert res.status_code == 200
+    assert res.json() == {"boxes": {"a": [{"label": "x"}]}}
+
+
 def test_public_url_reads_tunnel_file_and_env_override(tmp_path, monkeypatch):
     url_file = tmp_path / "tunnel_url"
     url_file.write_text(" https://quick.trycloudflare.com \n", encoding="utf-8")
