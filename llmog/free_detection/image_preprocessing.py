@@ -526,6 +526,8 @@ def draw_premium_grid(
     font_size: int = 0,
     text_color: str | tuple = "white",
     backing_color: str | tuple = "black",
+    coord_mode: str = "numeric",
+    grid_cells: int = 10,
 ) -> Image.Image:
     """
     Overlay a custom grid. Supports:
@@ -533,6 +535,9 @@ def draw_premium_grid(
       - 'transparent': semi-transparent blended grid.
       - 'fine': coordinate grid with thin lines.
       - 'none': no grid overlay.
+
+    ``coord_mode='numeric'`` labels the 0-1000 axes; ``'cell'`` draws an
+    N x N grid (``grid_cells``) with cells labelled ``col,row`` (1..N).
     """
     if style == "none":
         return image
@@ -576,6 +581,40 @@ def draw_premium_grid(
         if backing_color != "none"
         else None
     )
+
+    cell_mode = str(coord_mode or "numeric").strip().lower() == "cell"
+    if cell_mode:
+        try:
+            n_cells = max(1, int(grid_cells or 10))
+        except (TypeError, ValueError):
+            n_cells = 10
+        overlay = None
+        if style in ("transparent", "fine"):
+            overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+        else:
+            draw = ImageDraw.Draw(img)
+        for i in range(0, n_cells + 1):
+            x = i * w / n_cells
+            draw.line([(x, 0), (x, h)], fill=parsed_line_color, width=line_width)
+        for i in range(0, n_cells + 1):
+            y = i * h / n_cells
+            draw.line([(0, y), (w, y)], fill=parsed_line_color, width=line_width)
+        for row in range(1, n_cells + 1):
+            for col in range(1, n_cells + 1):
+                x = (col - 1) * w / n_cells + 2
+                y = (row - 1) * h / n_cells + 2
+                _text_with_backing(
+                    draw,
+                    (x, y),
+                    f"{col},{row}",
+                    font,
+                    parsed_text_color,
+                    parsed_bg_color,
+                )
+        if overlay is not None:
+            img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+        return img
 
     if style in ("transparent", "fine"):
         # Draw on transparent overlay

@@ -12,6 +12,7 @@ from .client import (
     DecisionsClient,
     DecisionsError,
 )
+from .detect import DEFAULT_MAX_INSTANCES
 from .images import (
     PreparedImage,
     answer_choice,
@@ -83,6 +84,17 @@ def resolve_decision_config(source: Any) -> Dict[str, Any]:
         ),
         "timeout": _pick("decision_timeout", "timeout", default=90.0),
         "retries": _pick("decision_retries", "retries", default=3),
+        "max_instances": _pick(
+            "decision_max_instances",
+            "max_instances",
+            default=DEFAULT_MAX_INSTANCES,
+        ),
+        "coord_mode": _pick(
+            "decision_coord_mode", "coord_mode", default="box"
+        ),
+        "grid_cells": _pick(
+            "decision_grid_cells", "grid_cells", default=10
+        ),
     }
 
 
@@ -123,6 +135,9 @@ class DecisionClassifier:
         existence_threshold: float = 0.5,
         timeout: float = 90.0,
         retries: int = 3,
+        max_instances: int = DEFAULT_MAX_INSTANCES,
+        coord_mode: str = "box",
+        grid_cells: int = 10,
     ):
         self.client = client or DecisionsClient(
             base_url=base_url or DEFAULT_BASE_URL,
@@ -142,6 +157,17 @@ class DecisionClassifier:
         self.existence_threshold = float(
             existence_threshold if existence_threshold is not None else 0.5
         )
+        try:
+            self.max_instances = max(1, int(max_instances))
+        except (TypeError, ValueError):
+            self.max_instances = DEFAULT_MAX_INSTANCES
+        self.coord_mode = (
+            "grid" if str(coord_mode or "box").strip().lower() == "grid" else "box"
+        )
+        try:
+            self.grid_cells = max(2, int(grid_cells or 10))
+        except (TypeError, ValueError):
+            self.grid_cells = 10
 
     @classmethod
     def from_config(cls, config: Any = None, **overrides: Any) -> "DecisionClassifier":

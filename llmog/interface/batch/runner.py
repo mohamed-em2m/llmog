@@ -156,6 +156,8 @@ def run_batch_detection_gui(
     category_strategy: str = "strict",
     event_callback: Optional[Any] = None,
     decision_config: Optional[Dict[str, Any]] = None,
+    prep_grid_coords: str = "numeric",
+    prep_grid_cells: int = 10,
 ):
     """Run the detector/judge pipeline across uploaded images.
 
@@ -396,6 +398,8 @@ def run_batch_detection_gui(
         prep_sharpen=prep_sharpen,
         prep_white_balance=prep_white_balance,
         prep_grid_style=prep_grid_style,
+        prep_grid_coords=prep_grid_coords,
+        prep_grid_cells=prep_grid_cells,
         prep_som_enabled=prep_som_enabled,
         prep_tiling_enabled=prep_tiling_enabled,
         prep_tile_size=prep_tile_size,
@@ -489,6 +493,8 @@ def run_batch_detection_gui(
                         "font_size": prep_config.get("grid_font_size", 0),
                         "text_color": prep_config.get("grid_text_color", "white"),
                         "backing_color": prep_config.get("grid_backing_color", "black"),
+                        "coord_mode": prep_config.get("grid_coords", "numeric"),
+                        "grid_cells": prep_config.get("grid_cells", 10),
                     },
                     "best_annotated": None,
                     "detections": [],
@@ -922,6 +928,8 @@ def navigate_batch_explorer(
                 font_size=cfg.get("font_size", 0),
                 text_color=cfg.get("text_color", "white"),
                 backing_color=cfg.get("backing_color", "black"),
+                coord_mode=cfg.get("coord_mode", "numeric"),
+                grid_cells=cfg.get("grid_cells", 10),
             )
         display_img = data["grid_original"]
     else:
@@ -1032,6 +1040,8 @@ def run_batch_dispatcher(
     prep_custom_resize_height,
     write_yolo_labels: bool = False,
     category_strategy: str = "strict",
+    prep_grid_coords: str = "numeric",
+    prep_grid_cells: int = 10,
 ):
     """Run Batch detection pipeline across multiple images."""
     yield from run_batch_detection_gui(
@@ -1083,4 +1093,6 @@ def run_batch_dispatcher(
         prep_custom_resize_height,
         write_yolo_labels,
         category_strategy=category_strategy,
+        prep_grid_coords=prep_grid_coords,
+        prep_grid_cells=prep_grid_cells,
     )

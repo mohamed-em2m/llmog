@@ -530,6 +530,21 @@ def build_batch_tab() -> Dict[str, Any]:
                     interactive=True,
                     info="Select standard, semi-transparent, fine 10×10 grid, or disable.",
                 )
+                prep_grid_coords_dropdown = gr.Dropdown(
+                    label="Grid Coordinate Mode",
+                    choices=["numeric", "cell"],
+                    value="numeric",
+                    interactive=True,
+                    info="numeric = 0-1000 axes; cell = N×N grid labelled (col,row) 1..N.",
+                )
+                prep_grid_cells_slider = gr.Slider(
+                    label="Grid Cells (N)",
+                    minimum=2,
+                    maximum=50,
+                    step=1,
+                    value=10,
+                    info="N×N cell grid size when Grid Coordinate Mode is 'cell'.",
+                )
                 prep_grid_step_slider = gr.Slider(
                     label="Grid Step Size (px)",
                     minimum=20,
@@ -765,6 +780,8 @@ def build_batch_tab() -> Dict[str, Any]:
         prep_denoise_dropdown=prep_denoise_dropdown,
         prep_sharpen_chk=prep_sharpen_chk,
         prep_grid_dropdown=prep_grid_dropdown,
+        prep_grid_coords_dropdown=prep_grid_coords_dropdown,
+        prep_grid_cells_slider=prep_grid_cells_slider,
         prep_grid_step_slider=prep_grid_step_slider,
         prep_grid_line_width_slider=prep_grid_line_width_slider,
         prep_grid_font_size_slider=prep_grid_font_size_slider,

@@ -70,6 +70,8 @@ class PreprocessingOptions(BaseModel):
     sharpen: bool = False
     white_balance: bool = False
     grid_style: str = "Standard Red"
+    grid_coords: str = "numeric"
+    grid_cells: int = 10
     grid_step: int = 250
     grid_line_width: int = 1
     grid_font_size: int = 0

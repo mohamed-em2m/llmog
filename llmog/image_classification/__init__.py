@@ -116,6 +116,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--decision_existence_threshold", type=float, default=0.5)
     p.add_argument("--decision_timeout", type=float, default=90.0)
     p.add_argument("--decision_retries", type=int, default=3)
+    p.add_argument("--decision_max_instances", type=int, default=5)
+    p.add_argument("--decision_coord_mode", choices=["box", "grid"], default="box")
+    p.add_argument("--decision_grid_cells", type=int, default=10)
     return p
 
 

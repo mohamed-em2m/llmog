@@ -163,6 +163,21 @@ dataset-provider tokens) live in `.web_data/web_settings.json`. Secrets are
 masked when read by the browser and treated as unchanged when a masked value is
 round-tripped.
 
+### Grid coordinate modes
+
+Two independent settings change how coordinates are requested and displayed:
+
+- **Batch / Realtime → Preprocessing → Coordinate grid → Coordinate mode /
+  Grid cells (N)** (local and external chat VLM paths): `numeric` keeps the
+  0–1000 axis grid; `cell` draws an N×N grid labelled `col,row` (1..N,
+  `(1,1)` top-left) and uses the grid-cell detector/realtime prompts. Parsed
+  cell corners are converted back to standard `bbox_2d`.
+- **Batch / Realtime → Preprocessing → Coordinate mode / Grid cells (N)**
+  (shown when `endpoint_mode="decisions"`): `box` uses Jev Box questions
+  (Jev 1.14+ required); `grid` asks four classification-only row/column Choice
+  questions per instance and accepts any Decisions model. Defaults remain
+  `box` / 10. The active value is summarized on the Model & Endpoint page.
+
 ### Decisions API endpoint mode
 
 The **Model & Endpoint** page supports `endpoint_mode="decisions"` alongside

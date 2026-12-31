@@ -26,6 +26,7 @@ import {
 } from "../lib/api";
 import type {
   Annotation,
+  DecisionsSettings,
   Preprocessing,
   RealtimeSettings,
   VideoJob,
@@ -77,6 +78,7 @@ export function RealtimePage() {
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [rt, setRt] = useState<RealtimeSettings | null>(null);
   const [prep, setPrep] = useState<Preprocessing | null>(null);
+  const [decisions, setDecisions] = useState<DecisionsSettings | null>(null);
   const [camOn, setCamOn] = useState(false);
   const [connected, setConnected] = useState(false);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
@@ -106,6 +108,7 @@ export function RealtimePage() {
     );
     setRt((prev) => prev || { ...settings.realtime });
     setPrep((prev) => prev || { ...settings.preprocessing });
+    setDecisions((prev) => prev || { ...settings.decisions });
   }, [settings]);
 
   useEffect(() => {
@@ -343,6 +346,7 @@ export function RealtimePage() {
         definitions: category.definitions,
       },
       ...(prep ? { preprocessing: prep } : {}),
+      ...(settings?.endpoint_mode === "decisions" && decisions ? { decisions } : {}),
     });
     sendConfig();
     toast("Realtime configuration applied.", "success");
@@ -795,6 +799,14 @@ export function RealtimePage() {
                 <PreprocessingPanel
                   value={prep}
                   onChange={(patch) => setPrep({ ...prep, ...patch })}
+                  endpointMode={settings.endpoint_mode}
+                  decisions={decisions ?? settings.decisions}
+                  onDecisionsChange={(patch) =>
+                    setDecisions((prev) => ({
+                      ...(prev ?? settings.decisions),
+                      ...patch,
+                    }))
+                  }
                 />
               </Collapsible>
             </Card>

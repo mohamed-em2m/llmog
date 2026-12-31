@@ -11,6 +11,8 @@ export interface Preprocessing {
   sharpen: boolean;
   white_balance: boolean;
   grid_style: string;
+  grid_coords: "numeric" | "cell" | string;
+  grid_cells: number;
   grid_step: number;
   grid_line_width: number;
   grid_font_size: number;
@@ -71,6 +73,9 @@ export interface DecisionsSettings {
   existence_threshold: number;
   timeout: number;
   retries: number;
+  max_instances: number;
+  coord_mode: "box" | "grid" | string;
+  grid_cells: number;
 }
 
 export interface CategorySettings {

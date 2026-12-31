@@ -98,6 +98,8 @@ def _lazy_grid(img_data: dict, show_grid: bool) -> Optional[Image.Image]:
             font_size=cfg.get("font_size", 0),
             text_color=cfg.get("text_color", "white"),
             backing_color=cfg.get("backing_color", "black"),
+            coord_mode=cfg.get("coord_mode", "numeric"),
+            grid_cells=cfg.get("grid_cells", 10),
         )
         img_data["grid_original"] = grid_img  # memoize
         return grid_img

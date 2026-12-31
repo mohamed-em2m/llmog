@@ -48,8 +48,10 @@ def draw_grid(
     font_size: int = 0,
     text_color: str = "white",
     backing_color: str = "black",
+    coord_mode: str = "numeric",
+    grid_cells: int = 10,
 ) -> Image.Image:
-    """Overlay a 0-1000 scale coordinate grid with readable axis labels and custom colors/sizes."""
+    """Overlay a 0-1000 scale or 1..N cell grid with readable labels."""
     return draw_premium_grid(
         image,
         style=style,
@@ -59,6 +61,8 @@ def draw_grid(
         font_size=font_size,
         text_color=text_color,
         backing_color=backing_color,
+        coord_mode=coord_mode,
+        grid_cells=grid_cells,
     )
 
 

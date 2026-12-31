@@ -134,6 +134,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--decision_existence_threshold", type=float, default=0.5)
     p.add_argument("--decision_timeout", type=float, default=90.0)
     p.add_argument("--decision_retries", type=int, default=3)
+    p.add_argument("--decision_max_instances", type=int, default=5)
+    p.add_argument(
+        "--decision_coord_mode",
+        choices=["box", "grid"],
+        default="box",
+        help="Decision detection coordinates: 'box' or 'grid'.",
+    )
+    p.add_argument("--decision_grid_cells", type=int, default=10)
 
     # --- Preprocessing ---
     p.add_argument(
@@ -211,6 +219,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # Custom Grid overlays and VLM processor parameters
+    p.add_argument(
+        "--prep_grid_coords",
+        choices=["numeric", "cell"],
+        default="numeric",
+        help="Grid coordinate prompt style: numeric 0-1000 axes or 1..N cell labels.",
+    )
+    p.add_argument(
+        "--prep_grid_cells",
+        type=int,
+        default=10,
+        help="Grid size N for prep_grid_coords=cell.",
+    )
     p.add_argument(
         "--prep_grid_step",
         type=int,
@@ -292,6 +312,8 @@ def _build_prep_config(args) -> dict:
             "tiling_enabled": False,
             "crop_verify_enabled": False,
             "grid_style": args.prep_grid_style,
+            "grid_coords": args.prep_grid_coords,
+            "grid_cells": args.prep_grid_cells,
             "grid_step": args.prep_grid_step,
             "grid_line_width": args.prep_grid_line_width,
             "grid_font_size": args.prep_grid_font_size,
@@ -313,6 +335,8 @@ def _build_prep_config(args) -> dict:
         "sharpen": args.prep_sharpen,
         "white_balance": args.prep_white_balance,
         "grid_style": args.prep_grid_style,
+        "grid_coords": args.prep_grid_coords,
+        "grid_cells": args.prep_grid_cells,
         "som_enabled": args.prep_som_enabled,
         "tiling_enabled": args.prep_tiling_enabled,
         "tile_size": args.prep_tile_size,

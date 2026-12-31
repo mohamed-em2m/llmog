@@ -43,6 +43,9 @@ DEFAULTS: Dict[str, Any] = {
         "existence_threshold": 0.5,
         "timeout": 90.0,
         "retries": 3,
+        "max_instances": 5,
+        "coord_mode": "box",
+        "grid_cells": 10,
     },
     "local": {
         "preset": "unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL",
@@ -123,6 +126,8 @@ DEFAULTS: Dict[str, Any] = {
         "sharpen": False,
         "white_balance": False,
         "grid_style": "Standard Red",
+        "grid_coords": "numeric",
+        "grid_cells": 10,
         "grid_step": 250,
         "grid_line_width": 1,
         "grid_font_size": 0,
@@ -278,6 +283,9 @@ def endpoint_config() -> Dict[str, Any]:
         "decision_existence_threshold": dec.get("existence_threshold", 0.5),
         "decision_timeout": dec.get("timeout", 90.0),
         "decision_retries": dec.get("retries", 3),
+        "decision_max_instances": dec.get("max_instances", 5),
+        "decision_coord_mode": dec.get("coord_mode", "box"),
+        "decision_grid_cells": dec.get("grid_cells", 10),
     }
     if mode == "decisions":
         return {

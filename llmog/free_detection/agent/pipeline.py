@@ -126,6 +126,7 @@ class ObjectDetectionPipeline:
         actions: Optional[str] = None,
         som_proposals: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
+        prep_cfg = self.preprocessing_config or {}
         return render_detector_prompt(
             template=self.detector_template,
             categories=categories,
@@ -133,6 +134,8 @@ class ObjectDetectionPipeline:
             feedback=feedback,
             actions=actions,
             som_proposals=som_proposals,
+            grid_coords=prep_cfg.get("grid_coords", "numeric"),
+            grid_cells=prep_cfg.get("grid_cells", 10),
         )
 
     def get_judge_prompt(

@@ -375,6 +375,8 @@ def _wire_events(
             c_bat["prep_custom_resize_height"],
             write_yolo_state,
             c_bat["category_strategy"],
+            c_bat["prep_grid_coords_dropdown"],
+            c_bat["prep_grid_cells_slider"],
         ],
         outputs=[
             c_bat["pipeline_status"],

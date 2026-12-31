@@ -86,4 +86,6 @@ def grid_image(image: Image.Image, config: Dict[str, Any]) -> Image.Image:
         font_size=int(config.get("font_size", 0) or 0),
         text_color=config.get("text_color", "white") or "white",
         backing_color=config.get("backing_color", "black") or "black",
+        coord_mode=config.get("coord_mode", "numeric") or "numeric",
+        grid_cells=int(config.get("grid_cells", 10) or 10),
     )

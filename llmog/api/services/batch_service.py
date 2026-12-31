@@ -281,6 +281,8 @@ def _prep_kwargs(prep: Dict[str, Any]) -> Dict[str, Any]:
         "prep_sharpen": bool(prep.get("sharpen")),
         "prep_white_balance": bool(prep.get("white_balance")),
         "prep_grid_style": prep.get("grid_style", "standard"),
+        "prep_grid_coords": prep.get("grid_coords", "numeric"),
+        "prep_grid_cells": prep.get("grid_cells", 10),
         "prep_som_enabled": bool(prep.get("som_enabled")),
         "prep_tiling_enabled": bool(prep.get("tiling_enabled")),
         "prep_tile_size": prep.get("tile_size", 512),

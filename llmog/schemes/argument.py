@@ -69,6 +69,12 @@ class PipelineConfig(BaseModel):
     decision_existence_threshold: float = 0.5
     decision_timeout: float = 90.0
     decision_retries: int = 3
+    # Maximum instances requested per category (count pass caps box questions).
+    decision_max_instances: int = 5
+    # Coordinate prediction mode: "box" uses Jev Box questions; "grid" uses
+    # classification-only row/column Choice questions over an N x N grid.
+    decision_coord_mode: Literal["box", "grid"] = "box"
+    decision_grid_cells: int = 10
 
     # --- Output ------------------------------------------------------------
     output_folder: str = "./detection_results"
@@ -270,6 +276,10 @@ class PipelineConfig(BaseModel):
     prep_sharpen: bool = False
     prep_white_balance: bool = False
     prep_grid_style: Literal["standard", "transparent", "fine", "none"] = "standard"
+    # "numeric" labels the 0-1000 axes; "cell" draws an N x N grid labelled
+    # (col,row) 1..N and prompts the model to predict box corner cells.
+    prep_grid_coords: Literal["numeric", "cell"] = "numeric"
+    prep_grid_cells: int = 10
     prep_som_enabled: bool = False
     prep_tiling_enabled: bool = False
     prep_tile_size: int = 512
@@ -380,6 +390,20 @@ class PipelineConfig(BaseModel):
     def _check_decision_retries(cls, v: int) -> int:
         if v < 1:
             raise ValueError("--decision_retries must be >= 1")
+        return v
+
+    @field_validator("decision_max_instances")
+    @classmethod
+    def _check_decision_max_instances(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("--decision_max_instances must be >= 1")
+        return v
+
+    @field_validator("decision_grid_cells", "prep_grid_cells")
+    @classmethod
+    def _check_grid_cells(cls, v: int) -> int:
+        if v < 2:
+            raise ValueError("grid cell counts must be >= 2")
         return v
 
     @field_validator("min_box_size")

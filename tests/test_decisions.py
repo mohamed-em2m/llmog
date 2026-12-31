@@ -19,9 +19,11 @@ from decisions import (
     DecisionsError,
     answer_box,
     answer_choice,
+    answer_count,
     answer_probability,
     box_question,
     choice_question,
+    count_question,
     detect_image_with_decisions,
     detections_to_raw_text,
     model_supports_box,
@@ -73,6 +75,9 @@ def test_question_builders():
     }
     assert score_question("rate", ["low", "high"])["type"] == "score"
     assert box_question("the cat") == {"type": "box", "instructions": "the cat"}
+    cq = count_question("how many cats?", max_count=3)
+    assert cq["type"] == "choice"
+    assert list(cq["criteria"]) == ["0", "1", "2", "3+"]
 
 
 def test_answer_parsers_are_typed_and_fail_closed():
@@ -111,6 +116,26 @@ def test_answer_parsers_are_typed_and_fail_closed():
     }
     assert answer_box({"type": "choice", "box": {}}) is None
     assert answer_box({"type": "box", "box": "not-a-dict"}) is None
+
+    parsed_count = answer_count(
+        {
+            "type": "choice",
+            "choice": "2",
+            "probabilities": {"0": 0.1, "1": 0.2, "2": 0.7},
+        },
+        max_count=5,
+    )
+    assert parsed_count["count"] == 2
+    assert parsed_count["exists_probability"] == pytest.approx(0.9)
+    capped = answer_count({"type": "choice", "choice": "5+"}, max_count=5)
+    assert capped["count"] == 5
+    assert capped["exists_probability"] == 1.0
+    zero = answer_count(
+        {"type": "choice", "choice": "0", "probabilities": {"0": 1.0}}, max_count=5
+    )
+    assert zero["count"] == 0
+    assert zero["exists_probability"] == 0.0
+    assert answer_count({"type": "noul", "noul": 0.9}, max_count=5) is None
 
 
 def test_parse_class_definitions():
@@ -363,6 +388,9 @@ def test_resolve_decision_config_variants():
         "existence_threshold": 0.7,
         "timeout": 30,
         "retries": 2,
+        "max_instances": 5,
+        "coord_mode": "box",
+        "grid_cells": 10,
     }
     nested = resolve_decision_config(
         {"decision_config": {"base_url": "https://x", "model": "m"}}
@@ -409,6 +437,9 @@ def cli_helper_compatible(cfg):
         "existence_threshold",
         "timeout",
         "retries",
+        "max_instances",
+        "coord_mode",
+        "grid_cells",
     }
 
 
@@ -566,20 +597,66 @@ def test_decisions_client_list_models_filters():
     assert req.url.params["input_modalities"] == "image"
 
 
-def _full_box_response(category_count=1):
+def _full_box():
+    return {"top": 0.0, "bottom": 1.0, "left": 0.0, "right": 1.0}
+
+
+def _count_response(counts, exists_probability=0.9):
     answers = {}
-    for i in range(category_count):
-        answers[f"exists_{i}"] = {"type": "noul", "noul": 0.9}
-        answers[f"box_{i}"] = {
-            "type": "box",
-            "box": {"top": 0.0, "bottom": 1.0, "left": 0.0, "right": 1.0},
-            "confidence": 0.9,
-        }
+    for i, count in enumerate(counts):
+        if count <= 0:
+            answers[f"count_{i}"] = {
+                "type": "choice",
+                "choice": "0",
+                "probabilities": {"0": 1.0},
+                "confidence": 1.0,
+            }
+        else:
+            answers[f"count_{i}"] = {
+                "type": "choice",
+                "choice": str(count),
+                "probabilities": {
+                    str(count): exists_probability,
+                    "0": 1.0 - exists_probability,
+                },
+                "confidence": exists_probability,
+            }
     return {"answers": answers}
 
 
+def _detection_responder(
+    counts, boxes=None, exists_probability=0.9, box_confidence=0.9
+):
+    """Respond to the count request and the follow-up Box request."""
+
+    def responder(state, questions, model):
+        if any(key.startswith("count_") for key in questions):
+            return _count_response(counts, exists_probability)
+        answers = {}
+        for i, count in enumerate(counts):
+            for j in range(count):
+                key = f"box_{i}_{j}"
+                if key not in questions:
+                    continue
+                box = _full_box()
+                conf = box_confidence
+                if boxes is not None and i < len(boxes) and j < len(boxes[i]):
+                    item = boxes[i][j]
+                    if isinstance(item, dict) and "box" in item:
+                        box = item["box"]
+                        conf = item.get("confidence", box_confidence)
+                    else:
+                        box = item
+                answers[key] = {"type": "box", "box": box, "confidence": conf}
+        return {"answers": answers}
+
+    return responder
+
+
 def test_detect_image_questions_and_thresholds():
-    client = FakeDecisionClient(responder=lambda s, q, m: _full_box_response(2))
+    client = FakeDecisionClient(
+        responder=_detection_responder([1, 1], exists_probability=0.9)
+    )
     clf = DecisionClassifier(
         client=client, existence_threshold=0.5, box_min_confidence=0.5
     )
@@ -593,39 +670,230 @@ def test_detect_image_questions_and_thresholds():
         {"label": "cat", "bbox_2d": [0, 0, 1000, 1000], "confidence": 0.9},
         {"label": "dog", "bbox_2d": [0, 0, 1000, 1000], "confidence": 0.9},
     ]
-    req = client.requests[-1]
-    assert req["questions"]["exists_0"]["type"] == "noul"
-    assert req["questions"]["box_0"]["type"] == "box"
-    assert "cat: a feline" in req["state"][0]
+    assert len(client.requests) == 2
+    count_req, box_req = client.requests
+    assert count_req["questions"]["count_0"]["type"] == "choice"
+    assert count_req["questions"]["count_1"]["type"] == "choice"
+    assert "cat: a feline" in count_req["state"][0]
+    assert box_req["questions"]["box_0_0"]["type"] == "box"
+    assert box_req["questions"]["box_1_0"]["type"] == "box"
+    assert "cat: a feline" in box_req["state"][0]
 
-    # Existence threshold filters the detection.
+    # Existence threshold filters the detection before any Box request.
+    skip_client = FakeDecisionClient(
+        responder=_detection_responder([1], exists_probability=0.4)
+    )
     high_exist = DecisionClassifier(
-        client=client, existence_threshold=0.95, box_min_confidence=0.5
+        client=skip_client, existence_threshold=0.5, box_min_confidence=0.5
     )
     assert (
         detect_image_with_decisions(high_exist, Image.new("RGB", (300, 300)), ["cat"])
         == []
     )
+    assert len(skip_client.requests) == 1
 
     # Box confidence threshold filters the detection.
-    low_box = {
-        "answers": {
-            "exists_0": {"type": "noul", "noul": 0.9},
-            "box_0": {
-                "type": "box",
-                "box": {"top": 0, "bottom": 1, "left": 0, "right": 1},
-                "confidence": 0.2,
-            },
-        }
-    }
     low_clf = DecisionClassifier(
-        client=FakeDecisionClient(responder=lambda s, q, m: low_box),
+        client=FakeDecisionClient(
+            responder=_detection_responder([1], box_confidence=0.2)
+        ),
         box_min_confidence=0.5,
     )
     assert (
         detect_image_with_decisions(low_clf, Image.new("RGB", (300, 300)), ["cat"])
         == []
     )
+
+
+def test_detect_multiple_instances_and_dedupes():
+    boxes = [
+        [
+            {"top": 0.0, "bottom": 0.4, "left": 0.0, "right": 0.4},
+            {"top": 0.0, "bottom": 0.4, "left": 0.5, "right": 1.0},
+            {"top": 0.0, "bottom": 0.4, "left": 0.0, "right": 0.4},
+        ]
+    ]
+    client = FakeDecisionClient(responder=_detection_responder([3], boxes=boxes))
+    clf = DecisionClassifier(client=client)
+    dets = detect_image_with_decisions(
+        clf, Image.new("RGB", (300, 300)), ["cat"], max_instances=3
+    )
+    # First and third boxes are duplicates; only two unique boxes survive.
+    assert len(dets) == 2
+    assert dets[0]["bbox_2d"] == [0, 0, 400, 400]
+    assert dets[1]["bbox_2d"] == [500, 0, 1000, 400]
+    box_req = client.requests[-1]["questions"]
+    assert set(box_req) == {"box_0_0", "box_0_1", "box_0_2"}
+    assert "1st cat" in box_req["box_0_0"]["instructions"]
+    assert "3rd cat" in box_req["box_0_2"]["instructions"]
+
+    # Count 0 for every category skips the Box request entirely.
+    zero_client = FakeDecisionClient(responder=_detection_responder([0]))
+    zero_clf = DecisionClassifier(client=zero_client)
+    assert detect_image_with_decisions(zero_clf, Image.new("RGB", (300, 300)), ["cat"]) == []
+    assert len(zero_client.requests) == 1
+
+    # Per-classifier max_instances caps count options and box questions.
+    capped_client = FakeDecisionClient(responder=_detection_responder([5]))
+    capped_clf = DecisionClassifier(client=capped_client, max_instances=2)
+    detect_image_with_decisions(capped_clf, Image.new("RGB", (300, 300)), ["cat"])
+    count_q = capped_client.requests[0]["questions"]["count_0"]
+    assert "2+" in count_q["criteria"]
+    box_q = capped_client.requests[1]["questions"]
+    assert set(box_q) == {"box_0_0", "box_0_1"}
+
+
+def _grid_answer(value, confidence=0.9):
+    return {
+        "type": "choice",
+        "choice": str(value),
+        "probabilities": {str(value): confidence},
+        "confidence": confidence,
+    }
+
+
+def _grid_detection_responder(
+    counts, cell_sets=None, exists_probability=0.9, confidence=0.9
+):
+    def responder(state, questions, model):
+        if any(key.startswith("count_") for key in questions):
+            return _count_response(counts, exists_probability)
+        answers = {}
+        for i, count in enumerate(counts):
+            for j in range(count):
+                spec = {"tl_col": 1, "tl_row": 1, "br_col": 10, "br_row": 10}
+                if cell_sets and i < len(cell_sets) and j < len(cell_sets[i]):
+                    spec = {**spec, **cell_sets[i][j]}
+                per_conf = spec.pop("_confidence", confidence)
+                for prefix in ("tl_row", "tl_col", "br_row", "br_col"):
+                    key = f"{prefix}_{i}_{j}"
+                    if key not in questions:
+                        continue
+                    c = per_conf
+                    if isinstance(per_conf, dict):
+                        c = per_conf.get(prefix, confidence)
+                    answers[key] = _grid_answer(spec[prefix], c)
+        return {"answers": answers}
+
+    return responder
+
+
+def test_detect_grid_mode_uses_classification_choice_questions():
+    cells = [[{"tl_col": 3, "tl_row": 2, "br_col": 9, "br_row": 8}]]
+    client = FakeDecisionClient(
+        model="cloudflare/clef-flash",
+        responder=_grid_detection_responder([1], cells, confidence=0.85),
+    )
+    clf = DecisionClassifier(
+        client=client, coord_mode="grid", grid_cells=10, box_min_confidence=0.5
+    )
+    dets = detect_image_with_decisions(
+        clf, Image.new("RGB", (300, 300)), ["cat"], "cat: a feline"
+    )
+    assert dets == [
+        {"label": "cat", "bbox_2d": [200, 100, 900, 800], "confidence": 0.9}
+    ]
+    assert len(client.requests) == 2
+    grid_req = client.requests[-1]
+    assert set(grid_req["questions"]) == {
+        "tl_row_0_0",
+        "tl_col_0_0",
+        "br_row_0_0",
+        "br_col_0_0",
+    }
+    assert all(q["type"] == "choice" for q in grid_req["questions"].values())
+    row_q = grid_req["questions"]["tl_row_0_0"]
+    assert list(row_q["criteria"]) == [str(i) for i in range(1, 11)]
+    assert "topmost" in row_q["criteria"]["1"]
+    assert "bottommost" in row_q["criteria"]["10"]
+    col_q = grid_req["questions"]["tl_col_0_0"]
+    assert "leftmost" in col_q["criteria"]["1"]
+    assert "rightmost" in col_q["criteria"]["10"]
+    assert "10 x 10 grid" in grid_req["state"][0]
+    assert "cat: a feline" in grid_req["state"][0]
+
+
+def test_detect_grid_mode_thresholds_dedupe_and_tiling():
+    # Two requested instances resolving to the same cells are deduped.
+    cells = [
+        [
+            {"tl_col": 1, "tl_row": 1, "br_col": 4, "br_row": 4},
+            {"tl_col": 1, "tl_row": 1, "br_col": 4, "br_row": 4},
+        ]
+    ]
+    client = FakeDecisionClient(responder=_grid_detection_responder([2], cells))
+    clf = DecisionClassifier(
+        client=client, coord_mode="grid", grid_cells=10, box_min_confidence=0.5
+    )
+    dets = detect_image_with_decisions(
+        clf, Image.new("RGB", (300, 300)), ["cat"], max_instances=2
+    )
+    assert len(dets) == 1
+    assert dets[0]["bbox_2d"] == [0, 0, 400, 400]
+    grid_q = client.requests[1]["questions"]
+    assert "2nd cat" in grid_q["tl_row_0_1"]["instructions"]
+
+    # Any corner question below box_min_confidence drops the instance.
+    low_cells = [
+        [
+            {
+                "tl_col": 1,
+                "tl_row": 1,
+                "br_col": 4,
+                "br_row": 4,
+                "_confidence": {
+                    "tl_row": 0.9,
+                    "tl_col": 0.9,
+                    "br_row": 0.2,
+                    "br_col": 0.9,
+                },
+            }
+        ]
+    ]
+    low_client = FakeDecisionClient(
+        responder=_grid_detection_responder([1], low_cells)
+    )
+    low_clf = DecisionClassifier(
+        client=low_client, coord_mode="grid", box_min_confidence=0.5
+    )
+    assert (
+        detect_image_with_decisions(
+            low_clf, Image.new("RGB", (300, 300)), ["cat"]
+        )
+        == []
+    )
+
+    # Existence threshold skips the grid request entirely.
+    skip_client = FakeDecisionClient(
+        responder=_grid_detection_responder([1], exists_probability=0.4)
+    )
+    skip_clf = DecisionClassifier(
+        client=skip_client, coord_mode="grid", existence_threshold=0.5
+    )
+    assert (
+        detect_image_with_decisions(
+            skip_clf, Image.new("RGB", (300, 300)), ["cat"]
+        )
+        == []
+    )
+    assert len(skip_client.requests) == 1
+
+    # Grid tiling maps cell boxes back into original coordinates.
+    tile_client = FakeDecisionClient(
+        responder=_grid_detection_responder([1], confidence=0.9)
+    )
+    tile_clf = DecisionClassifier(client=tile_client, coord_mode="grid")
+    tiled = detect_image_with_decisions(
+        tile_clf,
+        Image.new("RGB", (600, 400), color=(10, 10, 10)),
+        ["cat"],
+        use_tiling=True,
+        tile_size=512,
+        tile_overlap=0.2,
+    )
+    assert len(tile_client.requests) == 4
+    assert len(tiled) == 1
+    assert tiled[0]["label"] == "cat"
 
 
 def test_detect_rejects_open_world_empty_and_non_box_models():
@@ -642,15 +910,20 @@ def test_detect_rejects_open_world_empty_and_non_box_models():
 
 def test_detect_tiling_maps_to_original_coordinates():
     calls = []
-    client = FakeDecisionClient(
-        responder=lambda s, q, m: (calls.append(s), _full_box_response(1))[1]
-    )
+    base_responder = _detection_responder([1])
+
+    def responder(state, questions, model):
+        calls.append(state)
+        return base_responder(state, questions, model)
+
+    client = FakeDecisionClient(responder=responder)
     clf = DecisionClassifier(client=client)
     img = Image.new("RGB", (600, 400), color=(10, 10, 10))
     dets = detect_image_with_decisions(
         clf, img, ["cat"], use_tiling=True, tile_size=512, tile_overlap=0.2
     )
-    assert len(calls) == 2  # 600x400 with 512 tiles produces 2 horizontal tiles
+    # 600x400 with 512 tiles produces 2 tiles -> 2 requests (count + box) each.
+    assert len(calls) == 4
     assert len(dets) == 1  # NMS collapses near-duplicate tile detections
     assert dets[0]["label"] == "cat"
     assert dets[0]["bbox_2d"] in ([0, 0, 853, 1000], [147, 0, 1000, 1000])
@@ -662,7 +935,7 @@ def test_detect_tiling_maps_to_original_coordinates():
 def test_decision_pipeline_single_pass_skips_judge(tmp_path):
     from free_detection import ObjectDetectionPipeline
 
-    client = FakeDecisionClient(responder=lambda s, q, m: _full_box_response(1))
+    client = FakeDecisionClient(responder=_detection_responder([1]))
     clf = DecisionClassifier(client=client)
     image_path = tmp_path / "sample.jpg"
     Image.new("RGB", (320, 240), color=(90, 120, 150)).save(image_path)
@@ -730,6 +1003,11 @@ def test_pipeline_config_and_decision_config_validation():
     assert cfg.decision_model == "typesafe/jev-1.14"
     assert cfg.decision_base_url == "https://openrouter.ai/api/v1"
     assert cfg.decision_existence_threshold == 0.5
+    assert cfg.decision_max_instances == 5
+    assert cfg.decision_coord_mode == "box"
+    assert cfg.decision_grid_cells == 10
+    assert cfg.prep_grid_coords == "numeric"
+    assert cfg.prep_grid_cells == 10
 
     with pytest.raises(ValueError, match="between 0 and 100"):
         PipelineConfig(decision_min_confidence=101)
@@ -741,6 +1019,12 @@ def test_pipeline_config_and_decision_config_validation():
         PipelineConfig(decision_timeout=0)
     with pytest.raises(ValueError, match=">= 1"):
         PipelineConfig(decision_retries=0)
+    with pytest.raises(ValueError, match=">= 1"):
+        PipelineConfig(decision_max_instances=0)
+    with pytest.raises(ValueError, match=">= 2"):
+        PipelineConfig(decision_grid_cells=1)
+    with pytest.raises(ValueError, match=">= 2"):
+        PipelineConfig(prep_grid_cells=1)
     with pytest.raises(ValueError, match="no Batch API"):
         PipelineConfig(use_decision_model=True, use_batch_api=True)
 
@@ -772,6 +1056,12 @@ def test_unified_cli_parses_decision_flags():
             "45",
             "--decision_retries",
             "2",
+            "--decision_max_instances",
+            "7",
+            "--decision_coord_mode",
+            "grid",
+            "--decision_grid_cells",
+            "12",
         ]
     )
     assert isinstance(cfg, PipelineConfig)
@@ -783,6 +1073,9 @@ def test_unified_cli_parses_decision_flags():
     assert cfg.decision_existence_threshold == 0.6
     assert cfg.decision_timeout == 45
     assert cfg.decision_retries == 2
+    assert cfg.decision_max_instances == 7
+    assert cfg.decision_coord_mode == "grid"
+    assert cfg.decision_grid_cells == 12
 
 
 def test_web_endpoint_config_and_settings_masking(monkeypatch):
@@ -795,6 +1088,9 @@ def test_web_endpoint_config_and_settings_masking(monkeypatch):
     base["decisions"]["min_confidence"] = 15
     base["decisions"]["box_min_confidence"] = 0.65
     base["decisions"]["existence_threshold"] = 0.55
+    base["decisions"]["max_instances"] = 4
+    base["decisions"]["coord_mode"] = "grid"
+    base["decisions"]["grid_cells"] = 8
     monkeypatch.setattr(settings_store, "_settings", base)
 
     masked = settings_store.get_settings(mask=True)
@@ -810,6 +1106,9 @@ def test_web_endpoint_config_and_settings_masking(monkeypatch):
     assert ep["decision_min_confidence"] == 15
     assert ep["decision_box_min_confidence"] == 0.65
     assert ep["decision_existence_threshold"] == 0.55
+    assert ep["decision_max_instances"] == 4
+    assert ep["decision_coord_mode"] == "grid"
+    assert ep["decision_grid_cells"] == 8
 
     base["endpoint_mode"] = "external"
     ep_ext = settings_store.endpoint_config()

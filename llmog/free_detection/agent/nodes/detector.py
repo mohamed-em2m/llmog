@@ -19,8 +19,21 @@ from free_detection.image_preprocessing import (
 from free_detection.agent.state import DetectionState
 from free_detection.agent.visuals import render_detections, pil_to_data_uri
 from free_detection.agent.parser import parse_detections, validate_detections
+from grid_coords import grid_detections_to_bboxes
 
 logger = logging.getLogger("detection_pipeline")
+
+
+def _parse_detections_with_grid(
+    raw_text: str, pipeline: Any, categories: List[str]
+) -> List[Dict[str, Any]]:
+    prep_cfg = getattr(pipeline, "preprocessing_config", {}) or {}
+    detections = parse_detections(raw_text)
+    if str(prep_cfg.get("grid_coords", "numeric")).strip().lower() == "cell":
+        detections = grid_detections_to_bboxes(
+            detections, prep_cfg.get("grid_cells", 10)
+        )
+    return validate_detections(detections, categories)
 
 
 def _filter_and_translate_feedback_for_tile(
@@ -151,7 +164,7 @@ def _process_single_tile(
             actions=judge_actions,
             som_proposals=None,
         )
-        tile_dets = validate_detections(parse_detections(tile_raw_text), categories)
+        tile_dets = _parse_detections_with_grid(tile_raw_text, pipeline, categories)
 
         mapped_dets = []
         for det in tile_dets:
@@ -285,7 +298,7 @@ def _run_full_image_detection(
 
     parse_error = None
     try:
-        detections = validate_detections(parse_detections(raw_text), categories)
+        detections = _parse_detections_with_grid(raw_text, pipeline, categories)
     except ValueError as exc:
         logger.error("Detector output parsing failed: %s", exc)
         logger.debug(traceback.format_exc())
@@ -317,6 +330,8 @@ def node_detector(state: DetectionState) -> Dict[str, Any]:
         "font_size": state["grid_font_size"],
         "text_color": state["grid_text_color"],
         "backing_color": state["grid_backing_color"],
+        "coord_mode": prep_cfg.get("grid_coords", "numeric"),
+        "grid_cells": prep_cfg.get("grid_cells", 10),
     }
 
     logger.info("=== Round %d/%d (LangGraph) ===", round_num, max_rounds)

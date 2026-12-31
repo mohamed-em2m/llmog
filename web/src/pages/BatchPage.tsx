@@ -39,6 +39,7 @@ import type {
   BatchRun,
   BatchTask,
   CategoryStrategy,
+  DecisionsSettings,
   ImageDetail,
   ManagedDataset,
   PipelineSettings,
@@ -190,6 +191,7 @@ export function BatchPage() {
   const [category, setCategory] = useState<CategoryValue | null>(null);
   const [pipeline, setPipeline] = useState<PipelineSettings | null>(null);
   const [prep, setPrep] = useState<Preprocessing | null>(null);
+  const [decisions, setDecisions] = useState<DecisionsSettings | null>(null);
 
   const [reclassSettings, setReclassSettings] = useState<ReclassSettings>({
     ...DEFAULT_RECLASS_SETTINGS,
@@ -302,6 +304,7 @@ export function BatchPage() {
     setCategory((prev) => prev || { ...settings.categories });
     setPipeline((prev) => prev || { ...settings.pipeline });
     setPrep((prev) => prev || { ...settings.preprocessing });
+    setDecisions((prev) => prev || { ...settings.decisions });
   }, [settings]);
 
   useEffect(() => {
@@ -750,7 +753,12 @@ export function BatchPage() {
     if (!category || !pipeline || !prep || !settings) return false;
     setStarting(true);
     try {
-      await updateSettings({ categories: category, pipeline, preprocessing: prep });
+      await updateSettings({
+        categories: category,
+        pipeline,
+        preprocessing: prep,
+        ...(settings.endpoint_mode === "decisions" && decisions ? { decisions } : {}),
+      });
       const res = await startBatch({
         ...source,
         label,
@@ -1136,6 +1144,14 @@ export function BatchPage() {
                   <PreprocessingPanel
                     value={prep}
                     onChange={(patch) => setPrep({ ...prep, ...patch })}
+                    endpointMode={settings.endpoint_mode}
+                    decisions={decisions ?? settings.decisions}
+                    onDecisionsChange={(patch) =>
+                      setDecisions((prev) => ({
+                        ...(prev ?? settings.decisions),
+                        ...patch,
+                      }))
+                    }
                   />
                 </Collapsible>
               </div>

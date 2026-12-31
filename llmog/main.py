@@ -231,6 +231,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.5,
         help="Minimum Noul existence probability (0-1) for decision detection.",
     )
+    p.add_argument(
+        "--decision_max_instances",
+        type=int,
+        default=5,
+        help="Maximum instances per category requested from decision detection.",
+    )
+    p.add_argument(
+        "--decision_coord_mode",
+        choices=["box", "grid"],
+        default="box",
+        help="Decision detection coordinates: 'box' (Jev Box) or 'grid' (row/column Choice).",
+    )
+    p.add_argument(
+        "--decision_grid_cells",
+        type=int,
+        default=10,
+        help="Grid size N for decision_coord_mode=grid.",
+    )
     p.add_argument("--decision_timeout", type=float, default=90.0)
     p.add_argument("--decision_retries", type=int, default=3)
 
@@ -680,6 +698,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--prep_crop_padding", type=float, default=0.15)
 
     # Custom grid overlays
+    p.add_argument(
+        "--prep_grid_coords",
+        choices=["numeric", "cell"],
+        default="numeric",
+        help="Grid coordinate prompt style: numeric 0-1000 axes or 1..N cell labels.",
+    )
+    p.add_argument(
+        "--prep_grid_cells",
+        type=int,
+        default=10,
+        help="Grid size N for prep_grid_coords=cell.",
+    )
     p.add_argument("--prep_grid_step", type=int, default=100)
     p.add_argument("--prep_grid_line_width", type=int, default=1)
     p.add_argument("--prep_grid_font_size", type=int, default=0)

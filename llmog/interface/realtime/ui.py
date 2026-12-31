@@ -321,6 +321,18 @@ def _build_realtime_tab() -> Dict[str, Any]:
                     choices=["Standard Red", "transparent", "fine", "none"],
                     value="Standard Red",
                 )
+                c["prep_grid_coords_dropdown"] = gr.Dropdown(
+                    label="Grid Coordinate Mode",
+                    choices=["numeric", "cell"],
+                    value="numeric",
+                )
+                c["prep_grid_cells_slider"] = gr.Slider(
+                    label="Grid Cells (N)",
+                    minimum=2,
+                    maximum=50,
+                    step=1,
+                    value=10,
+                )
                 c["prep_grid_step_slider"] = gr.Slider(
                     label="Grid Step Size (px)",
                     minimum=20,
@@ -592,6 +604,8 @@ def _wire_realtime_events(
             c_real["det_temp_slider"],
             c_real["stream_mode"],
             c_real["same_window_chk"],
+            c_real["prep_grid_coords_dropdown"],
+            c_real["prep_grid_cells_slider"],
         ],
         outputs=[
             c_real["realtime_viewer"],
@@ -704,6 +718,8 @@ def _wire_realtime_events(
             c_real["prep_custom_resize_height"],
             c_real["det_temp_slider"],
             c_real["tracker_algorithm"],
+            c_real["prep_grid_coords_dropdown"],
+            c_real["prep_grid_cells_slider"],
         ],
         outputs=[
             c_real["video_gallery_output"],

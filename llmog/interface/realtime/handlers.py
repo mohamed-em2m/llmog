@@ -110,6 +110,8 @@ def process_single_frame(
     detector_temp: float = 0.9,
     stream_mode: str = "Webcam Stream",
     same_window_on: bool = False,
+    prep_grid_coords: str = "numeric",
+    prep_grid_cells: int = 10,
     decision_config: dict | None = None,
 ) -> Tuple[Any, Any, str, SessionDetector]:
     """Continuous Live Streaming Processor – now returns both DetectionViewer payload and same-window boxes.
@@ -192,6 +194,8 @@ def process_single_frame(
                 prep_sharpen=prep_sharpen,
                 prep_white_balance=prep_white_balance,
                 prep_grid_style=prep_grid_style,
+                prep_grid_coords=prep_grid_coords,
+                prep_grid_cells=prep_grid_cells,
                 prep_som_enabled=prep_som_enabled,
                 prep_tiling_enabled=prep_tiling_enabled,
                 prep_tile_size=prep_tile_size,
@@ -303,6 +307,8 @@ def process_video_frames(
     prep_custom_resize_height: float,
     detector_temp: float = 0.9,
     tracker_algorithm: str = "ByteTrack",
+    prep_grid_coords: str = "numeric",
+    prep_grid_cells: int = 10,
     progress=gr.Progress(),
     decision_config: dict | None = None,
 ) -> Tuple[Any, Any, str]:
@@ -371,6 +377,8 @@ def process_video_frames(
         prep_sharpen=prep_sharpen,
         prep_white_balance=prep_white_balance,
         prep_grid_style=prep_grid_style,
+        prep_grid_coords=prep_grid_coords,
+        prep_grid_cells=prep_grid_cells,
         prep_som_enabled=prep_som_enabled,
         prep_tiling_enabled=prep_tiling_enabled,
         prep_tile_size=prep_tile_size,

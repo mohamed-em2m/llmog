@@ -698,6 +698,14 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--decision_existence_threshold", type=float, default=0.5)
     parser.add_argument("--decision_timeout", type=float, default=90.0)
     parser.add_argument("--decision_retries", type=int, default=3)
+    parser.add_argument("--decision_max_instances", type=int, default=5)
+    parser.add_argument(
+        "--decision_coord_mode",
+        choices=["box", "grid"],
+        default="box",
+        help="Decision detection coordinates: 'box' or 'grid'.",
+    )
+    parser.add_argument("--decision_grid_cells", type=int, default=10)
 
 
 def build_parser() -> argparse.ArgumentParser:

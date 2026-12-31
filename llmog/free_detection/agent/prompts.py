@@ -56,6 +56,16 @@ def _load_prompt_template(filename: str, fallback: str = "") -> str:
     return fallback
 
 
+def _strip_front_matter(text: str) -> str:
+    """Drop a leading YAML ``---`` front-matter block from a prompt file."""
+    stripped = (text or "").lstrip()
+    if stripped.startswith("---"):
+        parts = stripped.split("---", 2)
+        if len(parts) == 3:
+            return parts[2].strip()
+    return stripped
+
+
 def _dynaprompt_attr(name: str):
     """Return a DynaPrompt template attribute by name, or None if unavailable."""
     if _dynaprompt_instance is None:
@@ -83,6 +93,40 @@ DEFAULT_REALTIME_TEMPLATE: str = (
     _dynaprompt_attr("realtime_detector").text
     if _dynaprompt_attr("realtime_detector") is not None
     else _load_prompt_template("realtime_detector.md")
+)
+
+_DETECTOR_CELLS_FALLBACK = """You are a precise, systematic object-detection annotator.
+Locate every visible instance of the requested categories and return boxes by classifying grid cells.
+## Coordinate system
+The image has a {{ grid_cells }} x {{ grid_cells }} grid labelled (column,row) from (1,1) top-left to ({{ grid_cells }},{{ grid_cells }}) bottom-right.
+## Categories to detect
+{{ categories_list }}
+## Category definitions
+{{ category_definitions }}
+{{ feedback_block }}
+Output pure JSON inside <answer>:
+[{"label": "category_name", "top_left_cell": [col, row], "bottom_right_cell": [col, row]}]
+Cell indices must be integers in 1..{{ grid_cells }}. Output [] when nothing is visible.
+"""
+
+_REALTIME_CELLS_FALLBACK = """You are a precise, systematic object-detection annotator.
+Locate every visible instance of the requested categories using a {{ grid_cells }} x {{ grid_cells }} grid labelled (column,row) from (1,1) top-left to ({{ grid_cells }},{{ grid_cells }}) bottom-right.
+## Categories to detect
+{{ categories_list }}
+Output pure JSON inside <answer>:
+[{"label": "category_name", "top_left_cell": [col, row], "bottom_right_cell": [col, row]}]
+Cell indices must be integers in 1..{{ grid_cells }}. Output [] when nothing is visible.
+"""
+
+# Cell templates are loaded raw (not via DynaPrompt) so the
+# ``{{ grid_cells }}`` / ``{{ categories_list }}`` placeholders survive to
+# render time.
+DEFAULT_DETECTOR_CELLS_TEMPLATE: str = _strip_front_matter(
+    _load_prompt_template("detector_agent_cells.md", _DETECTOR_CELLS_FALLBACK)
+)
+
+DEFAULT_REALTIME_CELLS_TEMPLATE: str = _strip_front_matter(
+    _load_prompt_template("realtime_detector_cells.md", _REALTIME_CELLS_FALLBACK)
 )
 
 DEFAULT_CROP_VERIFY_TEMPLATE: str = (
@@ -121,9 +165,20 @@ def _jinja_render(template: str, **kwargs) -> str:
 # ---------------------------------------------------------------------------
 
 
-def get_realtime_prompt(categories: list[str] | None = None) -> str:
+def get_realtime_prompt(
+    categories: list[str] | None = None,
+    grid_coords: str = "numeric",
+    grid_cells: int = 10,
+) -> str:
     """Render the real-time free-detection prompt."""
     cats_str = categories_prompt_text(categories)
+
+    if str(grid_coords or "numeric").strip().lower() == "cell":
+        return _jinja_render(
+            DEFAULT_REALTIME_CELLS_TEMPLATE,
+            categories_list=cats_str,
+            grid_cells=max(1, int(grid_cells or 10)),
+        )
 
     dp = _dynaprompt_attr("realtime_detector")
     if dp is not None:
@@ -176,6 +231,8 @@ def render_detector_prompt(
     feedback: Optional[str] = None,
     actions: Optional[str] = None,
     som_proposals: Optional[List[Dict[str, Any]]] = None,
+    grid_coords: str = "numeric",
+    grid_cells: int = 10,
 ) -> str:
     """Render detector prompt with feedback, structured actions, and SoM regions."""
     # --- Build feedback_block ---
@@ -227,7 +284,11 @@ A separate quality-control reviewer inspected your last attempt on this image.{a
 
     # --- Render via DynaPrompt (if using the default template) ---
     cats_text = categories_prompt_text(categories)
-    if template == DEFAULT_DETECTOR_TEMPLATE:
+    grid_cells = max(1, int(grid_cells or 10))
+    is_cell_mode = str(grid_coords or "numeric").strip().lower() == "cell"
+    if template == DEFAULT_DETECTOR_TEMPLATE and is_cell_mode:
+        template = DEFAULT_DETECTOR_CELLS_TEMPLATE
+    elif template == DEFAULT_DETECTOR_TEMPLATE:
         dp = _dynaprompt_attr("detector_agent")
         if dp is not None:
             try:
@@ -242,12 +303,15 @@ A separate quality-control reviewer inspected your last attempt on this image.{a
                 logger.warning(
                     "DynaPrompt detector rendering failed, falling back: %s", exc
                 )
+    elif template == DEFAULT_DETECTOR_CELLS_TEMPLATE:
+        pass
 
     return _jinja_render(
         template,
         categories_list=cats_text,
         category_definitions=category_definitions + som_block,
         feedback_block=feedback_block,
+        grid_cells=grid_cells,
     )
 
 

@@ -81,6 +81,9 @@ const EMPTY_DECISIONS: DecisionsSettings = {
   existence_threshold: 0.5,
   timeout: 90,
   retries: 3,
+  max_instances: 5,
+  coord_mode: "box",
+  grid_cells: 10,
 };
 
 function TestResultAlert({ result }: { result: TestResult }) {
@@ -498,6 +501,29 @@ export function EndpointPage() {
                         setDecisions((prev) => ({ ...prev, existence_threshold: Number(e.target.value) }))
                       }
                     />
+                  </Field>
+                  <Field label="Max instances / category" hint="Count pass caps coordinate questions.">
+                    <TextInput
+                      type="number"
+                      min={1}
+                      value={decisions.max_instances}
+                      onChange={(e) =>
+                        setDecisions((prev) => ({ ...prev, max_instances: Number(e.target.value) }))
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="Coordinate mode"
+                    hint="Change in Batch or Realtime → Preprocessing → Coordinate mode."
+                  >
+                    <div
+                      className="rounded-lg border px-3 py-2 text-xs font-semibold"
+                      style={{ borderColor: "var(--border)", color: "var(--muted)" }}
+                    >
+                      {decisions.coord_mode === "grid"
+                        ? `grid · ${decisions.grid_cells}×${decisions.grid_cells}`
+                        : "box"}
+                    </div>
                   </Field>
                 </div>
                 {testResult ? <TestResultAlert result={testResult} /> : null}

@@ -241,6 +241,8 @@ def build_prep_config(
     prep_custom_resize_enabled: bool = False,
     prep_custom_resize_width: float | int | None = 1024,
     prep_custom_resize_height: float | int | None = 1024,
+    prep_grid_coords: str = "numeric",
+    prep_grid_cells: float | int | None = 10,
 ) -> dict:
     """Build unified pipeline preprocessing_config from raw Gradio inputs.
 
@@ -256,6 +258,8 @@ def build_prep_config(
             "tiling_enabled": False,
             "crop_verify_enabled": False,
             "grid_style": "standard",
+            "grid_coords": prep_grid_coords or "numeric",
+            "grid_cells": int(prep_grid_cells or 10),
             "grid_step": 100,
             "grid_line_width": 1,
             "grid_font_size": 0,
@@ -291,6 +295,8 @@ def build_prep_config(
         "tile_overlap": float(prep_tile_overlap or 20) / 100.0,
         "crop_verify_enabled": bool(prep_crop_verify_enabled),
         "crop_padding": float(prep_crop_padding or 15) / 100.0,
+        "grid_coords": prep_grid_coords or "numeric",
+        "grid_cells": int(prep_grid_cells or 10),
         "grid_step": int(prep_grid_step or 250),
         "grid_line_width": int(prep_grid_line_width or 1),
         "grid_font_size": int(prep_grid_font_size or 0),

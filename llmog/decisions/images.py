@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -42,6 +43,17 @@ def score_question(instructions: str, criteria: List[str]) -> Dict[str, Any]:
 
 def box_question(instructions: str) -> Dict[str, Any]:
     return {"type": "box", "instructions": instructions}
+
+
+def count_question(instructions: str, max_count: int = 5) -> Dict[str, Any]:
+    """Choice question asking how many instances are visible (0..max_count)."""
+    limit = max(1, int(max_count or 1))
+    criteria: Dict[str, str] = {"0": "None are visible."}
+    for i in range(1, limit):
+        verb = "is" if i == 1 else "are"
+        criteria[str(i)] = f"Exactly {i} {verb} visible."
+    criteria[f"{limit}+"] = f"{limit} or more are visible."
+    return choice_question(instructions, criteria)
 
 
 def image_to_pil(image: Any) -> Image.Image:
@@ -89,6 +101,16 @@ class PreparedImage:
             right = float(box.get("right"))
         except (TypeError, ValueError):
             return None
+        return self.fractions_to_bbox_1000(left, top, right, bottom)
+
+    def fractions_to_bbox_1000(
+        self,
+        left: float,
+        top: float,
+        right: float,
+        bottom: float,
+    ) -> Optional[List[int]]:
+        """Map image fractions of the sent image to 0-1000 content space."""
         if not all(np.isfinite(v) for v in (top, bottom, left, right)):
             return None
         pw, ph = self.image.size
@@ -217,3 +239,77 @@ def answer_box(answer: Any) -> Optional[Dict[str, Any]]:
     except (TypeError, ValueError):
         conf = 0.0
     return {"box": box, "confidence": max(0.0, min(1.0, conf))}
+
+
+def _parse_count_label(raw: Any, max_count: int) -> Optional[int]:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        value = int(raw)
+        return max(0, min(max_count, value))
+    text = str(raw or "").strip().lower()
+    if not text:
+        return None
+    if text in ("none", "no", "zero"):
+        return 0
+    match = re.search(r"\d+", text)
+    if not match:
+        return None
+    return max(0, min(max_count, int(match.group(0))))
+
+
+def answer_count(answer: Any, max_count: int = 5) -> Optional[Dict[str, Any]]:
+    """Parse a count Choice answer into count and P(count > 0).
+
+    The existence probability is derived from the choice probability mass on
+    non-zero options when available, falling back to the answer confidence.
+    """
+    limit = max(1, int(max_count or 1))
+    parsed = answer_choice(answer)
+    if parsed is None:
+        return None
+    count = _parse_count_label(parsed.get("choice"), limit)
+    if count is None:
+        return None
+
+    exists: Optional[float] = None
+    probs = parsed.get("probabilities")
+    if isinstance(probs, dict) and probs:
+        total = 0.0
+        positive = 0.0
+        parsed_any = False
+        for key, raw_value in probs.items():
+            label_count = _parse_count_label(key, limit)
+            if label_count is None:
+                continue
+            try:
+                value = float(raw_value)
+            except (TypeError, ValueError):
+                continue
+            if not np.isfinite(value):
+                continue
+            value = max(0.0, min(1.0, value))
+            parsed_any = True
+            total += value
+            if label_count > 0:
+                positive += value
+        if parsed_any and total > 0.0:
+            exists = positive / total
+
+    if exists is None:
+        confidence = parsed.get("confidence")
+        if confidence is not None:
+            try:
+                exists = float(confidence)
+            except (TypeError, ValueError):
+                exists = None
+        if exists is None:
+            exists = 1.0 if count > 0 else 0.0
+    if not np.isfinite(exists):
+        exists = 1.0 if count > 0 else 0.0
+
+    return {
+        "count": count,
+        "exists_probability": max(0.0, min(1.0, float(exists))),
+        "confidence": parsed.get("confidence"),
+    }

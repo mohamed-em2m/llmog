@@ -1,5 +1,5 @@
 import { Grid3X3, Layers3, Palette, SlidersHorizontal, Sparkles, Wand2 } from "lucide-react";
-import type { Preprocessing } from "../lib/types";
+import type { DecisionsSettings, EndpointMode, Preprocessing } from "../lib/types";
 import { Field, Select, TextInput, Toggle } from "./ui";
 
 const COLORS = ["red", "lime", "cyan", "yellow", "magenta", "white", "black", "custom"];
@@ -43,12 +43,19 @@ function Section({
 export function PreprocessingPanel({
   value,
   onChange,
+  endpointMode = "local",
+  decisions,
+  onDecisionsChange,
 }: {
   value: Preprocessing;
   onChange: (patch: Partial<Preprocessing>) => void;
+  endpointMode?: EndpointMode;
+  decisions?: DecisionsSettings;
+  onDecisionsChange?: (patch: Partial<DecisionsSettings>) => void;
 }) {
   const set = <K extends keyof Preprocessing>(key: K, v: Preprocessing[K]) =>
     onChange({ [key]: v } as Partial<Preprocessing>);
+  const isDecisions = endpointMode === "decisions" && !!decisions && !!onDecisionsChange;
 
   return (
     <div className="flex flex-col gap-3">
@@ -63,6 +70,157 @@ export function PreprocessingPanel({
           hint="Resize, contrast, grid overlay, SoM, tiling and crop verification."
         />
       </div>
+
+      <Section
+        title={isDecisions ? "Coordinate mode" : "Coordinate grid"}
+        subtitle={
+          isDecisions
+            ? "Decisions API: box questions or grid-cell classification"
+            : "Chat / external API: numeric 0–1000 axes or grid-cell classification"
+        }
+        icon={<Grid3X3 size={15} />}
+      >
+        {isDecisions && decisions && onDecisionsChange ? (
+          <div className="grid grid-cols-2 gap-3">
+            <Field
+              label="Coordinate mode"
+              hint="box = Jev Box questions; grid = classification-only row/column Choice questions."
+            >
+              <Select
+                value={decisions.coord_mode}
+                onChange={(e) => onDecisionsChange({ coord_mode: e.target.value })}
+              >
+                <option value="box">box</option>
+                <option value="grid">grid</option>
+              </Select>
+            </Field>
+            <Field label="Grid cells (N)" hint="N×N grid for grid coordinate mode.">
+              <TextInput
+                type="number"
+                min={2}
+                disabled={decisions.coord_mode !== "grid"}
+                value={decisions.grid_cells}
+                onChange={(e) =>
+                  onDecisionsChange({ grid_cells: num(e.target.value, 10) })
+                }
+              />
+            </Field>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Grid style">
+              <Select
+                value={value.grid_style}
+                onChange={(e) => set("grid_style", e.target.value)}
+              >
+                <option value="Standard Red">Standard Red</option>
+                <option value="standard">standard</option>
+                <option value="fine">fine</option>
+                <option value="coarse">coarse</option>
+              </Select>
+            </Field>
+            <Field label="Coordinate mode" hint="numeric = 0–1000 axes; cell = 1..N grid labels.">
+              <Select
+                value={value.grid_coords}
+                onChange={(e) => set("grid_coords", e.target.value)}
+              >
+                <option value="numeric">numeric</option>
+                <option value="cell">cell</option>
+              </Select>
+            </Field>
+            <Field label="Grid cells (N)">
+              <TextInput
+                type="number"
+                min={2}
+                disabled={value.grid_coords !== "cell"}
+                value={value.grid_cells}
+                onChange={(e) => set("grid_cells", num(e.target.value, 10))}
+              />
+            </Field>
+            <Field label="Grid step (px)">
+              <TextInput
+                type="number"
+                value={value.grid_step}
+                onChange={(e) => set("grid_step", num(e.target.value, 250))}
+              />
+            </Field>
+            <Field label="Line thickness (px)">
+              <TextInput
+                type="number"
+                value={value.grid_line_width}
+                onChange={(e) => set("grid_line_width", num(e.target.value, 1))}
+              />
+            </Field>
+            <Field label="Label font size (0 = auto)">
+              <TextInput
+                type="number"
+                value={value.grid_font_size}
+                onChange={(e) => set("grid_font_size", num(e.target.value, 0))}
+              />
+            </Field>
+            <Field label="Line colour">
+              <Select
+                value={value.grid_line_color}
+                onChange={(e) => set("grid_line_color", e.target.value)}
+              >
+                {COLORS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {value.grid_line_color === "custom" ? (
+              <Field label="Custom line colour">
+                <TextInput
+                  value={value.grid_line_color_custom}
+                  onChange={(e) => set("grid_line_color_custom", e.target.value)}
+                />
+              </Field>
+            ) : null}
+            <Field label="Text colour">
+              <Select
+                value={value.grid_text_color}
+                onChange={(e) => set("grid_text_color", e.target.value)}
+              >
+                {COLORS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {value.grid_text_color === "custom" ? (
+              <Field label="Custom text colour">
+                <TextInput
+                  value={value.grid_text_color_custom}
+                  onChange={(e) => set("grid_text_color_custom", e.target.value)}
+                />
+              </Field>
+            ) : null}
+            <Field label="Text backing colour">
+              <Select
+                value={value.grid_backing_color}
+                onChange={(e) => set("grid_backing_color", e.target.value)}
+              >
+                {COLORS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {value.grid_backing_color === "custom" ? (
+              <Field label="Custom backing colour">
+                <TextInput
+                  value={value.grid_backing_color_custom}
+                  onChange={(e) => set("grid_backing_color_custom", e.target.value)}
+                />
+              </Field>
+            ) : null}
+          </div>
+        )}
+      </Section>
 
       {!value.enabled ? (
         <div className="text-xs" style={{ color: "var(--muted)" }}>
@@ -162,107 +320,6 @@ export function PreprocessingPanel({
                   label="Unsharp mask (sharpen)"
                 />
               </div>
-            </div>
-          </Section>
-
-          <Section
-            title="Coordinate grid"
-            subtitle="Grid style, spacing, line and label colours"
-            icon={<Grid3X3 size={15} />}
-          >
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Grid style">
-                <Select
-                  value={value.grid_style}
-                  onChange={(e) => set("grid_style", e.target.value)}
-                >
-                  <option value="Standard Red">Standard Red</option>
-                  <option value="standard">standard</option>
-                  <option value="fine">fine</option>
-                  <option value="coarse">coarse</option>
-                </Select>
-              </Field>
-              <Field label="Grid step (px)">
-                <TextInput
-                  type="number"
-                  value={value.grid_step}
-                  onChange={(e) => set("grid_step", num(e.target.value, 250))}
-                />
-              </Field>
-              <Field label="Line thickness (px)">
-                <TextInput
-                  type="number"
-                  value={value.grid_line_width}
-                  onChange={(e) => set("grid_line_width", num(e.target.value, 1))}
-                />
-              </Field>
-              <Field label="Label font size (0 = auto)">
-                <TextInput
-                  type="number"
-                  value={value.grid_font_size}
-                  onChange={(e) => set("grid_font_size", num(e.target.value, 0))}
-                />
-              </Field>
-              <Field label="Line colour">
-                <Select
-                  value={value.grid_line_color}
-                  onChange={(e) => set("grid_line_color", e.target.value)}
-                >
-                  {COLORS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              {value.grid_line_color === "custom" ? (
-                <Field label="Custom line colour">
-                  <TextInput
-                    value={value.grid_line_color_custom}
-                    onChange={(e) => set("grid_line_color_custom", e.target.value)}
-                  />
-                </Field>
-              ) : null}
-              <Field label="Text colour">
-                <Select
-                  value={value.grid_text_color}
-                  onChange={(e) => set("grid_text_color", e.target.value)}
-                >
-                  {COLORS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              {value.grid_text_color === "custom" ? (
-                <Field label="Custom text colour">
-                  <TextInput
-                    value={value.grid_text_color_custom}
-                    onChange={(e) => set("grid_text_color_custom", e.target.value)}
-                  />
-                </Field>
-              ) : null}
-              <Field label="Text backing colour">
-                <Select
-                  value={value.grid_backing_color}
-                  onChange={(e) => set("grid_backing_color", e.target.value)}
-                >
-                  {COLORS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              {value.grid_backing_color === "custom" ? (
-                <Field label="Custom backing colour">
-                  <TextInput
-                    value={value.grid_backing_color_custom}
-                    onChange={(e) => set("grid_backing_color_custom", e.target.value)}
-                  />
-                </Field>
-              ) : null}
             </div>
           </Section>
 
