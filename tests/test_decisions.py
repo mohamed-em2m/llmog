@@ -730,7 +730,10 @@ def test_detect_multiple_instances_and_dedupes():
     # Count 0 for every category skips the Box request entirely.
     zero_client = FakeDecisionClient(responder=_detection_responder([0]))
     zero_clf = DecisionClassifier(client=zero_client)
-    assert detect_image_with_decisions(zero_clf, Image.new("RGB", (300, 300)), ["cat"]) == []
+    assert (
+        detect_image_with_decisions(zero_clf, Image.new("RGB", (300, 300)), ["cat"])
+        == []
+    )
     assert len(zero_client.requests) == 1
 
     # Per-classifier max_instances caps count options and box questions.
@@ -810,6 +813,9 @@ def test_detect_grid_mode_uses_classification_choice_questions():
     assert "leftmost" in col_q["criteria"]["1"]
     assert "rightmost" in col_q["criteria"]["10"]
     assert "10 x 10 grid" in grid_req["state"][0]
+    assert "conceptual" in grid_req["state"][0]
+    assert "no grid lines are drawn" in grid_req["state"][0]
+    assert "letterbox" in grid_req["state"][0]
     assert "cat: a feline" in grid_req["state"][0]
 
 
@@ -850,16 +856,12 @@ def test_detect_grid_mode_thresholds_dedupe_and_tiling():
             }
         ]
     ]
-    low_client = FakeDecisionClient(
-        responder=_grid_detection_responder([1], low_cells)
-    )
+    low_client = FakeDecisionClient(responder=_grid_detection_responder([1], low_cells))
     low_clf = DecisionClassifier(
         client=low_client, coord_mode="grid", box_min_confidence=0.5
     )
     assert (
-        detect_image_with_decisions(
-            low_clf, Image.new("RGB", (300, 300)), ["cat"]
-        )
+        detect_image_with_decisions(low_clf, Image.new("RGB", (300, 300)), ["cat"])
         == []
     )
 
@@ -871,9 +873,7 @@ def test_detect_grid_mode_thresholds_dedupe_and_tiling():
         client=skip_client, coord_mode="grid", existence_threshold=0.5
     )
     assert (
-        detect_image_with_decisions(
-            skip_clf, Image.new("RGB", (300, 300)), ["cat"]
-        )
+        detect_image_with_decisions(skip_clf, Image.new("RGB", (300, 300)), ["cat"])
         == []
     )
     assert len(skip_client.requests) == 1

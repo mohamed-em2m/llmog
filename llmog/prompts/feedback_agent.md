@@ -56,6 +56,8 @@ Assign a single integer **N** from **0 to 10**:
 ---
 
 ## Output format
+Always express locations, feedback, and actions in raw **0–1000 numeric coordinates** (matching the grid overlay and `bbox_2d` values), regardless of the coordinate representation the detector used. Never emit grid-cell indices in feedback or actions.
+
 Respond in **exactly** this structure. No text before `<score>` and no text after `</actions>`:
 
 <score>N</score>

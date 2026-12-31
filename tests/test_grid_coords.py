@@ -90,9 +90,7 @@ def test_cell_mode_parsing_and_validation_in_detector_helpers():
             }
         ]
     )
-    numeric_pipeline = SimpleNamespace(
-        preprocessing_config={"grid_coords": "numeric"}
-    )
+    numeric_pipeline = SimpleNamespace(preprocessing_config={"grid_coords": "numeric"})
     # Raw grid cells are left untouched in numeric mode -> no bbox -> dropped.
     assert _parse_detections_with_grid(raw, numeric_pipeline, ["cat"]) == []
 
@@ -112,8 +110,10 @@ def test_cell_mode_parsing_and_validation_in_detector_helpers():
 def test_cell_prompt_rendering_and_realtime_prompt():
     from free_detection.agent.prompts import (
         DEFAULT_DETECTOR_TEMPLATE,
+        DEFAULT_JUDGE_TEMPLATE,
         get_realtime_prompt,
         render_detector_prompt,
+        render_judge_prompt,
     )
 
     cell_prompt = render_detector_prompt(
@@ -138,13 +138,95 @@ def test_cell_prompt_rendering_and_realtime_prompt():
     assert "top_left_cell" not in numeric_prompt
     assert "bbox_2d" in numeric_prompt
 
-    rt_cell = get_realtime_prompt(["cat"], grid_coords="cell", grid_cells=8)
+    cell_feedback_prompt = render_detector_prompt(
+        template=DEFAULT_DETECTOR_TEMPLATE,
+        categories=["cat"],
+        category_definitions="cat: a feline",
+        feedback="Box #1 shifted slightly right.",
+        actions="MODIFY #1 bbox -> [100, 200, 500, 600]\nADD dog at [400, 400, 800, 900]",
+        som_proposals=[{"id": 1, "bbox_2d": [100, 100, 300, 300]}],
+        grid_coords="cell",
+        grid_cells=8,
+    )
+    assert "top_left_cell" in cell_feedback_prompt
+    assert "floor(x / 1000 * 8) + 1" in cell_feedback_prompt
+    assert "cell containing `(x1,y1)`" in cell_feedback_prompt
+    assert "never `bbox_2d`" in cell_feedback_prompt
+    assert "8×8 grid" in cell_feedback_prompt
+    assert "never output `bbox_2d`" in cell_feedback_prompt
+    assert "{{" not in cell_feedback_prompt
+
+    numeric_feedback_prompt = render_detector_prompt(
+        template=DEFAULT_DETECTOR_TEMPLATE,
+        categories=["cat"],
+        category_definitions="cat: a feline",
+        feedback="Box #1 shifted slightly right.",
+        actions="MODIFY #1 bbox -> [100, 200, 500, 600]",
+    )
+    assert "replace its bbox_2d" in numeric_feedback_prompt
+    assert "never output grid-cell indices" in numeric_feedback_prompt
+    assert "top_left_cell" not in numeric_feedback_prompt
+
+    judge_prompt = render_judge_prompt(
+        DEFAULT_JUDGE_TEMPLATE,
+        "cat: a feline",
+        [{"label": "cat", "bbox_2d": [0, 0, 500, 500]}],
+    )
+    assert "raw **0–1000 numeric coordinates**" in judge_prompt
+    assert "Never emit grid-cell indices" in judge_prompt
+
+    rt_cell = get_realtime_prompt(
+        ["cat"],
+        grid_coords="cell",
+        grid_cells=8,
+        category_definitions="cat: a feline",
+    )
     assert rt_cell.startswith("You are a precise")
     assert "8 × 8 grid" in rt_cell
     assert "top_left_cell" in rt_cell
+    assert "cat: a feline" in rt_cell
     assert "{{" not in rt_cell
-    rt_numeric = get_realtime_prompt(["cat"])
+    rt_numeric = get_realtime_prompt(["cat"], category_definitions="cat: a feline")
     assert "top_left_cell" not in rt_numeric
+    assert "cat: a feline" in rt_numeric
+    assert "never output grid-cell indices" in rt_numeric
+
+
+def test_tile_action_translation_for_numeric_and_cell_feedback():
+    from free_detection.agent.nodes.detector import (
+        _filter_and_translate_actions_for_tile,
+    )
+
+    actions = (
+        "MODIFY #1 bbox -> [100, 100, 500, 500]\n"
+        "ADD dog at [600, 600, 900, 900]\n"
+        "REMOVE #2"
+    )
+    left_tile = _filter_and_translate_actions_for_tile(
+        actions,
+        tile_x=0,
+        tile_y=0,
+        tile_w=500,
+        tile_h=1000,
+        orig_w=1000,
+        orig_h=1000,
+    )
+    # ADD box lies outside the left tile and is dropped; REMOVE is preserved.
+    assert "MODIFY #1 bbox -> [200, 100, 1000, 500]" in left_tile
+    assert "ADD dog" not in left_tile
+    assert "REMOVE #2" in left_tile
+
+    right_tile = _filter_and_translate_actions_for_tile(
+        actions,
+        tile_x=500,
+        tile_y=0,
+        tile_w=500,
+        tile_h=1000,
+        orig_w=1000,
+        orig_h=1000,
+    )
+    assert "ADD dog at [200, 600, 800, 900]" in right_tile
+    assert "MODIFY #1" not in right_tile
 
 
 def test_draw_premium_grid_cell_mode():
@@ -186,14 +268,10 @@ def test_prep_config_and_cli_grid_flags():
     disabled = build_prep_config(False)
     assert disabled["grid_coords"] == "numeric"
     assert disabled["grid_cells"] == 10
-    enabled = build_prep_config(
-        True, prep_grid_coords="cell", prep_grid_cells=12
-    )
+    enabled = build_prep_config(True, prep_grid_coords="cell", prep_grid_cells=12)
     assert enabled["grid_coords"] == "cell"
     assert enabled["grid_cells"] == 12
-    disabled_cell = build_prep_config(
-        False, prep_grid_coords="cell", prep_grid_cells=7
-    )
+    disabled_cell = build_prep_config(False, prep_grid_coords="cell", prep_grid_cells=7)
     assert disabled_cell["grid_coords"] == "cell"
     assert disabled_cell["grid_cells"] == 7
 

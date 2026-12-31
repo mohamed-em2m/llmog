@@ -81,6 +81,63 @@ def _filter_and_translate_feedback_for_tile(
     return "\n".join(new_lines) if new_lines else None
 
 
+def _filter_and_translate_actions_for_tile(
+    actions: Optional[str],
+    tile_x: int,
+    tile_y: int,
+    tile_w: int,
+    tile_h: int,
+    orig_w: int,
+    orig_h: int,
+) -> Optional[str]:
+    """Translate numeric bbox action coordinates into the tile's local 0-1000 space."""
+    if not actions:
+        return None
+    bbox_re = re.compile(
+        r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*"
+        r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]"
+    )
+    out_lines = []
+    for line in actions.splitlines():
+        match = bbox_re.search(line)
+        if match is None:
+            out_lines.append(line)
+            continue
+        vals = [float(v) for v in match.groups()]
+        px = [
+            vals[0] * orig_w / 1000,
+            vals[1] * orig_h / 1000,
+            vals[2] * orig_w / 1000,
+            vals[3] * orig_h / 1000,
+        ]
+        x1 = max(0.0, min(float(orig_w), min(px[0], px[2])))
+        y1 = max(0.0, min(float(orig_h), min(px[1], px[3])))
+        x2 = max(0.0, min(float(orig_w), max(px[0], px[2])))
+        y2 = max(0.0, min(float(orig_h), max(px[1], px[3])))
+        ix1 = max(x1, float(tile_x))
+        iy1 = max(y1, float(tile_y))
+        ix2 = min(x2, float(tile_x + tile_w))
+        iy2 = min(y2, float(tile_y + tile_h))
+        if ix2 <= ix1 or iy2 <= iy1:
+            continue
+        tx1 = int(round((ix1 - tile_x) * 1000 / tile_w))
+        ty1 = int(round((iy1 - tile_y) * 1000 / tile_h))
+        tx2 = int(round((ix2 - tile_x) * 1000 / tile_w))
+        ty2 = int(round((iy2 - tile_y) * 1000 / tile_h))
+        tx1 = max(0, min(1000, tx1))
+        ty1 = max(0, min(1000, ty1))
+        tx2 = max(0, min(1000, tx2))
+        ty2 = max(0, min(1000, ty2))
+        if tx2 <= tx1 or ty2 <= ty1:
+            continue
+        out_lines.append(
+            line[: match.start()]
+            + f"[{tx1}, {ty1}, {tx2}, {ty2}]"
+            + line[match.end() :]
+        )
+    return "\n".join(out_lines) if out_lines else None
+
+
 def _prepare_annotated_feedback_image(
     pipeline: Any,
     preprocessed_image: Image.Image,
@@ -128,6 +185,16 @@ def _process_single_tile(
         orig_h=prep_h,
     )
 
+    tile_actions = _filter_and_translate_actions_for_tile(
+        judge_actions,
+        tile_x=tile["tile_x"],
+        tile_y=tile["tile_y"],
+        tile_w=tile["tile_w"],
+        tile_h=tile["tile_h"],
+        orig_w=prep_w,
+        orig_h=prep_h,
+    )
+
     tile_img_with_grid = draw_premium_grid(tile["tile_image"], **grid_kwargs)
     tile_uri = pil_to_data_uri(tile_img_with_grid)
 
@@ -161,7 +228,7 @@ def _process_single_tile(
             categories=categories,
             category_definitions=category_definitions,
             feedback=tile_feedback,
-            actions=judge_actions,
+            actions=tile_actions,
             som_proposals=None,
         )
         tile_dets = _parse_detections_with_grid(tile_raw_text, pipeline, categories)

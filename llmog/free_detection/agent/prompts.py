@@ -113,6 +113,8 @@ _REALTIME_CELLS_FALLBACK = """You are a precise, systematic object-detection ann
 Locate every visible instance of the requested categories using a {{ grid_cells }} x {{ grid_cells }} grid labelled (column,row) from (1,1) top-left to ({{ grid_cells }},{{ grid_cells }}) bottom-right.
 ## Categories to detect
 {{ categories_list }}
+## Category definitions
+{{ category_definitions }}
 Output pure JSON inside <answer>:
 [{"label": "category_name", "top_left_cell": [col, row], "bottom_right_cell": [col, row]}]
 Cell indices must be integers in 1..{{ grid_cells }}. Output [] when nothing is visible.
@@ -169,6 +171,7 @@ def get_realtime_prompt(
     categories: list[str] | None = None,
     grid_coords: str = "numeric",
     grid_cells: int = 10,
+    category_definitions: str = "",
 ) -> str:
     """Render the real-time free-detection prompt."""
     cats_str = categories_prompt_text(categories)
@@ -177,19 +180,29 @@ def get_realtime_prompt(
         return _jinja_render(
             DEFAULT_REALTIME_CELLS_TEMPLATE,
             categories_list=cats_str,
+            category_definitions=category_definitions or "",
             grid_cells=max(1, int(grid_cells or 10)),
         )
 
     dp = _dynaprompt_attr("realtime_detector")
     if dp is not None:
         try:
-            return dp.render({"categories_list": cats_str}).text
+            return dp.render(
+                {
+                    "categories_list": cats_str,
+                    "category_definitions": category_definitions or "",
+                }
+            ).text
         except Exception as exc:
             logger.warning(
                 "DynaPrompt realtime rendering failed, falling back: %s", exc
             )
 
-    return _jinja_render(DEFAULT_REALTIME_TEMPLATE, categories_list=cats_str)
+    return _jinja_render(
+        DEFAULT_REALTIME_TEMPLATE,
+        categories_list=cats_str,
+        category_definitions=category_definitions or "",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -235,11 +248,31 @@ def render_detector_prompt(
     grid_cells: int = 10,
 ) -> str:
     """Render detector prompt with feedback, structured actions, and SoM regions."""
-    # --- Build feedback_block ---
+    grid_cells = max(1, int(grid_cells or 10))
+    is_cell_mode = str(grid_coords or "numeric").strip().lower() == "cell"
+
+    # --- Build feedback_block (output contract depends on coordinate mode) ---
     feedback_block = ""
     if feedback:
         actions_section = ""
         if actions and actions.strip().upper() != "NONE" and actions.strip():
+            if is_cell_mode:
+                action_help = (
+                    f"- `REMOVE #N` → do NOT include Box #N in your output.\n"
+                    f"- `RELABEL #N -> label` → keep Box #N's cell corners but change its label to the specified one.\n"
+                    f"- `MODIFY #N bbox -> [x1,y1,x2,y2]` → keep Box #N's label but replace its "
+                    f"`top_left_cell` with the cell containing `(x1,y1)` and its `bottom_right_cell` "
+                    f"with the cell containing `(x2,y2)` on the {grid_cells}×{grid_cells} grid.\n"
+                    f"- `ADD label at [x1,y1,x2,y2]` → add a new detection whose `top_left_cell` is the "
+                    f"cell containing `(x1,y1)` and `bottom_right_cell` is the cell containing `(x2,y2)`."
+                )
+            else:
+                action_help = (
+                    "- `REMOVE #N` → do NOT include Box #N in your output.\n"
+                    "- `RELABEL #N -> label` → keep Box #N's bounding box but change its label to the specified one.\n"
+                    "- `MODIFY #N bbox -> [x1,y1,x2,y2]` → keep Box #N's label but replace its bbox_2d with the new coordinates.\n"
+                    "- `ADD label at [x1,y1,x2,y2]` → add a new detection with the given label and coordinates."
+                )
             actions_section = f"""
 
 ### Required Actions (MANDATORY — apply these FIRST before re-scanning)
@@ -248,10 +281,7 @@ The reviewer identified these specific changes you MUST make to your previous de
 {actions.strip()}
 ```
 For each action line:
-- `REMOVE #N` → do NOT include Box #N in your output.
-- `RELABEL #N -> label` → keep Box #N's bounding box but change its label to the specified one.
-- `MODIFY #N bbox -> [x1,y1,x2,y2]` → keep Box #N's label but replace its bbox_2d with the new coordinates.
-- `ADD label at [x1,y1,x2,y2]` → add a new detection with the given label and coordinates."""
+{action_help}"""
 
         feedback_block = f"""
 ## Correction Instructions from Quality Review
@@ -266,26 +296,50 @@ A separate quality-control reviewer inspected your last attempt on this image.{a
 3. Re-scan the image for any remaining missed objects.
 4. Ensure no duplicates or false positives remain.
 """
+        if is_cell_mode:
+            feedback_block += (
+                "\nNumeric coordinates in the reviewer feedback/actions use the 0–1000 "
+                "image scale. Translate a point `(x, y)` to its grid cell `(col, row)` on "
+                f"the {grid_cells}×{grid_cells} grid with "
+                f"`col = min({grid_cells}, floor(x / 1000 * {grid_cells}) + 1)` and "
+                f"`row = min({grid_cells}, floor(y / 1000 * {grid_cells}) + 1)`, clamped "
+                f"to 1..{grid_cells}. For a numeric bbox `[x1,y1,x2,y2]`, use the cell of "
+                "`(x1,y1)` as `top_left_cell` and the cell of `(x2,y2)` as "
+                "`bottom_right_cell`. In your answer use only `top_left_cell` and "
+                "`bottom_right_cell` — never `bbox_2d` or numeric coordinates.\n"
+            )
 
-    # --- Build SoM block ---
+    # --- Build SoM block (output contract depends on coordinate mode) ---
     som_block = ""
     if som_proposals:
         som_block = "\n\n## Candidate Regions (Set-of-Mark)\n"
-        som_block += (
-            "The image contains numbered candidate regions. If you detect an object "
-            "that aligns with one of these regions, prefer its coordinates. "
-            "Candidates (0–1000 scale):\n"
-        )
-        for prop in som_proposals:
-            som_block += f"- Candidate #{prop['id']}: bbox_2d ≈ {prop['bbox_2d']}\n"
-        som_block += (
-            "\nYou may refer to these candidates or output standard bounding boxes."
-        )
+        if is_cell_mode:
+            som_block += (
+                "The image contains numbered candidate regions. If you detect an object "
+                "that aligns with one of these regions, use its extent as a hint. "
+                "Candidate coordinates (0–1000 scale, for reference only):\n"
+            )
+            for prop in som_proposals:
+                som_block += f"- Candidate #{prop['id']}: bbox_2d ≈ {prop['bbox_2d']}\n"
+            som_block += (
+                f"\nConvert any candidate you use into {grid_cells}×{grid_cells} grid "
+                "cells and output `top_left_cell` / `bottom_right_cell` — do not output "
+                "`bbox_2d` in cell mode."
+            )
+        else:
+            som_block += (
+                "The image contains numbered candidate regions. If you detect an object "
+                "that aligns with one of these regions, prefer its coordinates. "
+                "Candidates (0–1000 scale):\n"
+            )
+            for prop in som_proposals:
+                som_block += f"- Candidate #{prop['id']}: bbox_2d ≈ {prop['bbox_2d']}\n"
+            som_block += (
+                "\nYou may refer to these candidates or output standard bounding boxes."
+            )
 
-    # --- Render via DynaPrompt (if using the default template) ---
+    # --- Render via DynaPrompt (if using a built-in default template) ---
     cats_text = categories_prompt_text(categories)
-    grid_cells = max(1, int(grid_cells or 10))
-    is_cell_mode = str(grid_coords or "numeric").strip().lower() == "cell"
     if template == DEFAULT_DETECTOR_TEMPLATE and is_cell_mode:
         template = DEFAULT_DETECTOR_CELLS_TEMPLATE
     elif template == DEFAULT_DETECTOR_TEMPLATE:
@@ -303,8 +357,22 @@ A separate quality-control reviewer inspected your last attempt on this image.{a
                 logger.warning(
                     "DynaPrompt detector rendering failed, falling back: %s", exc
                 )
-    elif template == DEFAULT_DETECTOR_CELLS_TEMPLATE:
-        pass
+    elif template == DEFAULT_REALTIME_TEMPLATE and is_cell_mode:
+        template = DEFAULT_REALTIME_CELLS_TEMPLATE
+    elif template == DEFAULT_REALTIME_TEMPLATE:
+        dp = _dynaprompt_attr("realtime_detector")
+        if dp is not None:
+            try:
+                return dp.render(
+                    {
+                        "categories_list": cats_text,
+                        "category_definitions": category_definitions,
+                    }
+                ).text
+            except Exception as exc:
+                logger.warning(
+                    "DynaPrompt realtime rendering failed, falling back: %s", exc
+                )
 
     return _jinja_render(
         template,

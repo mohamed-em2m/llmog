@@ -183,7 +183,9 @@ def _detect_boxes(
 
     context = _detection_context(
         definitions,
-        "Locate each requested object instance in the attached image. When "
+        "Locate each requested object instance in the attached image and return "
+        "a tight box around its visible extent. Coordinates are relative to the "
+        "entire attached image frame (including any letterbox padding). When "
         "several instances are requested, number them from left to right.",
     )
     questions: Dict[str, Any] = {}
@@ -266,13 +268,16 @@ def _detect_grid_boxes(
     n = max(2, int(getattr(classifier, "grid_cells", 10) or 10))
     context = _detection_context(
         definitions,
-        f"The attached image is divided into a {n} x {n} grid. Rows are "
-        f"numbered 1..{n} from top to bottom and columns 1..{n} from left to "
-        f"right, so cell (1,1) is the top-left cell and ({n},{n}) is the "
-        "bottom-right cell. Locate each requested object instance and choose "
-        "the grid row and column containing its top-left and bottom-right "
-        "corners. When several instances are requested, number them from "
-        "left to right.",
+        f"Consider the entire attached image frame (including any letterbox "
+        f"padding) as a conceptual {n} x {n} grid; no grid lines are drawn. "
+        f"Rows are numbered 1..{n} from top to bottom and columns 1..{n} from "
+        f"left to right, so cell (col,row) = (1,1) is the top-left cell and "
+        f"({n},{n}) is the bottom-right cell. Locate each requested object "
+        "instance and choose the grid row and column containing its bounding "
+        "box: the row/column of its topmost/leftmost visible edge for the "
+        "top-left corner, and the row/column of its bottommost/rightmost "
+        "visible edge for the bottom-right corner. When several instances are "
+        "requested, number them from left to right.",
     )
     row_criteria = grid_choice_criteria(n, "row")
     col_criteria = grid_choice_criteria(n, "col")
@@ -403,9 +408,7 @@ def detect_image_with_decisions(
             "Decision-model detection requires explicit categories; open-world '*' "
             "is not supported because coordinate questions need a target description."
         )
-    coord_mode = (
-        str(getattr(classifier, "coord_mode", "box") or "box").strip().lower()
-    )
+    coord_mode = str(getattr(classifier, "coord_mode", "box") or "box").strip().lower()
     model = getattr(classifier, "model", "")
     if coord_mode != "grid" and model and not model_supports_box(model):
         raise ValueError(

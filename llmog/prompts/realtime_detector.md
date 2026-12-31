@@ -13,10 +13,13 @@ The image has a **0–1000 coordinate grid** overlaid on it:
 - **(0, 0)** = top-left corner
 - **(1000, 1000)** = bottom-right corner
 
-Use the grid lines and axis labels as your ruler. Estimate each edge by reading the nearest grid tick — do not guess without referencing the grid.
+Use the grid lines and axis labels as your ruler. Estimate each edge by reading the nearest grid tick — do not guess without referencing the grid. Output every coordinate as an integer on this 0–1000 scale; never output grid-cell indices.
 
 ## Categories to detect
 {{ categories_list }}
+
+## Category definitions
+{{ category_definitions }}
 
 ## Task (single-pass, low-latency)
 Scan once, detect every clearly visible instance. No iterative refinement.
@@ -41,7 +44,7 @@ Write brief `<analysis>` (internal), then **pure JSON** inside `<answer>`:
 </answer>
 
 ## Hard rules
-- Coordinates must be **integers** in the **0–1000** range with **x1 < x2** and **y1 < y2**.
+- Coordinates must be **integers** in the **0–1000** range with **x1 < x2** and **y1 < y2** — never output grid-cell indices or cell-based coordinates.
 - `"label"` must be a short, specific category name consistent with the **Categories to detect** section above — no variations, plurals, synonyms, or abbreviations of the listed names.
 - The content inside `<answer>` must be **pure, valid JSON** (an array, possibly `[]`) — no comments, no trailing commas, no markdown code fences, no extra text.
 - If no target objects are visible in the image, output an empty array: `[]`.

@@ -15,15 +15,17 @@ def _build_prompts_tab():
     gr.HTML('<p class="section-label">Prompt Engineering</p>')
     gr.Markdown(
         "Modify the custom instruction templates fed to the **Detector** and **Judge** agents.\n\n"
-        "Available template variables: `{categories}`, `{category_definitions}`, `{feedback}`, `{detections_json}`"
+        "Available template variables: `{{ categories_list }}`, `{{ category_definitions }}`, "
+        "`{{ feedback_block }}`, `{{ grid_cells }}`, `{{ detections_json }}`"
     )
     gr.HTML(
         '<div class="input-hint">'
         "Template variables: "
-        '<span class="hint-var">{categories}</span> '
-        '<span class="hint-var">{category_definitions}</span> '
-        '<span class="hint-var">{feedback}</span> '
-        '<span class="hint-var">{detections_json}</span>'
+        '<span class="hint-var">{{ categories_list }}</span> '
+        '<span class="hint-var">{{ category_definitions }}</span> '
+        '<span class="hint-var">{{ feedback_block }}</span> '
+        '<span class="hint-var">{{ grid_cells }}</span> '
+        '<span class="hint-var">{{ detections_json }}</span>'
         "</div>"
     )
 

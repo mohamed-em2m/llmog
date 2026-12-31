@@ -29,7 +29,7 @@ import { copyText } from "../lib/format";
 import { isDirty, snapshot } from "../lib/dirty";
 
 const VARIABLES: Record<"detector" | "judge", string[]> = {
-  detector: ["categories_list", "category_definitions", "feedback_block"],
+  detector: ["categories_list", "category_definitions", "feedback_block", "grid_cells"],
   judge: ["category_definitions", "detections_json"],
 };
 
@@ -177,7 +177,7 @@ export function PromptsPage() {
                   onLoadDefault={() => updateDetector(detectorDefault)}
                   onCopy={() => copyText(prompts.detector_template || detectorDefault)}
                   customized={!!prompts.detector_template}
-                  hint="Supports Jinja variables such as {{ categories_list }} and {{ category_definitions }}. Ask for JSON in <answer> tags."
+                  hint="Supports Jinja variables such as {{ categories_list }}, {{ category_definitions }}, {{ feedback_block }}, and {{ grid_cells }}. Ask for JSON in <answer> tags. In numeric mode return bbox_2d (0–1000); in grid-cell mode return top_left_cell / bottom_right_cell (1..N)."
                 />
               </TabPanel>
               <TabPanel id="judge">
@@ -190,7 +190,7 @@ export function PromptsPage() {
                   onLoadDefault={() => updateJudge(judgeDefault)}
                   onCopy={() => copyText(prompts.judge_template || judgeDefault)}
                   customized={!!prompts.judge_template}
-                  hint="Judge must return <score>, <feedback>, and <actions> blocks. Used when max rounds ≥ 2."
+                  hint="Judge must return <score>, <feedback>, and <actions> blocks using numeric 0–1000 coordinates. Used when max rounds ≥ 2."
                 />
               </TabPanel>
             </div>
@@ -234,14 +234,19 @@ export function PromptsPage() {
                 subtitle="Reference contract for the model output."
               />
               <pre className="code-block scroll-thin mt-3 max-h-[260px] whitespace-pre-wrap text-[11px]">
-{`Detector:
+{`Detector (numeric grid mode, default):
 <answer>[{"label": "...", "bbox_2d": [x1, y1, x2, y2]}]</answer>
 Coordinates are in the 0–1000 normalized space.
 
-Judge:
+Detector (grid-cell mode):
+<answer>[{"label": "...", "top_left_cell": [col, row], "bottom_right_cell": [col, row]}]</answer>
+Cells are 1..N on an N × N grid, (1,1) top-left.
+
+Judge (both paths):
 <score>0-10</score>
 <feedback>...</feedback>
-<actions>...</actions>`}
+<actions>...</actions>
+Actions always use numeric 0–1000 coordinates.`}
               </pre>
               <div className="mt-3 text-[11px]" style={{ color: "var(--muted)" }}>
                 Free mode allows empty categories. Strict/hybrid modes require at least one target class.
