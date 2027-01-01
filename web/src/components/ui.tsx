@@ -481,7 +481,7 @@ export function ProgressBar({ percent, tone }: { percent: number; tone?: string 
       aria-valuemax={100}
     >
       <div
-        className="h-full rounded-full transition-[width] duration-300"
+        className="h-full rounded-full transition-[width] duration-300 ease-out"
         style={{ width: `${pct}%`, background: tone || "var(--accent)" }}
       />
     </div>
@@ -702,7 +702,7 @@ export function Drawer({
   return createPortal(
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
-        className="absolute inset-0"
+        className="animate-backdrop-in absolute inset-0"
         style={{ background: "rgba(6, 12, 8, 0.48)", backdropFilter: "blur(2px)" }}
         onMouseDown={onClose}
       />
@@ -710,7 +710,7 @@ export function Drawer({
         ref={panelRef}
         tabIndex={-1}
         className={cx(
-          "animate-fade-in relative flex h-full w-full flex-col border-l shadow-2xl outline-none",
+          "animate-slide-in-right relative flex h-full w-full flex-col border-l shadow-2xl outline-none",
           widthClass,
         )}
         style={{ borderColor: "var(--border)", background: "var(--surface)" }}
@@ -764,7 +764,7 @@ export function Modal({
   if (!open) return null;
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="animate-backdrop-in fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ background: "rgba(6, 12, 8, 0.62)", backdropFilter: "blur(3px)" }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -774,7 +774,7 @@ export function Modal({
         ref={panelRef}
         tabIndex={-1}
         className={cx(
-          "panel flex max-h-[88vh] w-full flex-col overflow-hidden outline-none",
+          "panel animate-modal-in flex max-h-[88vh] w-full flex-col overflow-hidden outline-none",
           wide ? "max-w-5xl" : "max-w-xl",
         )}
         role="dialog"

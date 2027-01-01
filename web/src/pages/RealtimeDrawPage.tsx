@@ -402,7 +402,7 @@ export function RealtimeDrawPage() {
               ) : null}
             </div>
 
-            <div className="animate-fade-in" style={{ display: viewTab === "frozen" ? "block" : "none" }}>
+            <div style={{ display: viewTab === "frozen" ? "block" : "none" }}>
               {frozen ? (
                 <DrawCanvas
                   imageSrc={frozen.src}
@@ -438,7 +438,7 @@ export function RealtimeDrawPage() {
               )}
             </div>
 
-            <div className="animate-fade-in p-4" style={{ display: viewTab === "results" ? "block" : "none" }}>
+            <div className="p-4" style={{ display: viewTab === "results" ? "block" : "none" }}>
               {result ? (
                 <ClassificationResults
                   result={result}

@@ -12,6 +12,7 @@ import {
   ScanEye,
   SlidersHorizontal,
   Sun,
+  Tags,
   X,
 } from "lucide-react";
 import { useApp } from "../state/AppContext";
@@ -19,6 +20,7 @@ import { cx } from "../lib/format";
 import { EndpointChip } from "./ServerHealthBadge";
 import { TunnelBadge } from "./TunnelBadge";
 import { RunActivityChip } from "./RunActivityChip";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { IconButton } from "./ui";
 
 const NAV_GROUPS = [
@@ -26,7 +28,7 @@ const NAV_GROUPS = [
     label: "Workspace",
     items: [
       { to: "/batch", label: "Batch Processing", short: "Batch", icon: Layers, title: "Batch Processing" },
-      { to: "/classify", label: "Classify", short: "Classify", icon: SlidersHorizontal, title: "Image Classification" },
+      { to: "/classify", label: "Classify", short: "Classify", icon: Tags, title: "Image Classification" },
       { to: "/draw", label: "Draw & Recognize", short: "Draw", icon: PenTool, title: "Draw & Recognize" },
     ],
   },
@@ -47,6 +49,11 @@ const NAV_GROUPS = [
 ];
 
 const NAV = NAV_GROUPS.flatMap((group) => group.items);
+const MOBILE_NAV = [
+  NAV.find((item) => item.to === "/batch")!,
+  NAV.find((item) => item.to === "/draw")!,
+  NAV.find((item) => item.to === "/realtime")!,
+];
 
 function matchesPath(pathname: string, to: string): boolean {
   return pathname === to || pathname.startsWith(`${to}/`);
@@ -88,7 +95,7 @@ function Toasts() {
           <div
             key={t.id}
             role={t.kind === "error" ? "alert" : "status"}
-            className="pointer-events-auto flex animate-fade-in items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg"
+            className="pointer-events-auto flex animate-toast-in items-start justify-between gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg"
             style={{
               background: "var(--surface)",
               borderColor: tone,
@@ -120,11 +127,9 @@ export function Layout() {
   const ActiveIcon = active.icon;
   const livePaths = ["/realtime", "/realtime-draw"];
   const onLive = livePaths.some((p) => matchesPath(location.pathname, p));
-  const onWorkspace =
-    matchesPath(location.pathname, "/batch") ||
-    matchesPath(location.pathname, "/draw") ||
-    onLive;
-  const moreActive = !onWorkspace;
+  const moreActive = !MOBILE_NAV.some((item) =>
+    item.to === "/realtime" ? onLive : matchesPath(location.pathname, item.to),
+  );
 
   useEffect(() => {
     setDrawer(false);
@@ -198,7 +203,7 @@ export function Layout() {
   return (
     <div className="flex min-h-screen">
       <aside
-        className="sticky top-0 hidden h-screen w-[252px] shrink-0 border-r lg:block"
+        className="sticky top-0 hidden h-screen w-[228px] shrink-0 border-r lg:block"
         style={{ borderColor: "var(--border)", background: "var(--surface)" }}
       >
         {sidebar}
@@ -207,20 +212,23 @@ export function Layout() {
       {drawer ? (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div
-            className="absolute inset-0"
+            className="animate-backdrop-in absolute inset-0"
             style={{ background: "rgba(0,0,0,0.5)" }}
             onClick={() => setDrawer(false)}
           />
           <aside
-            className="animate-fade-in absolute left-0 top-0 h-full w-[276px] border-r shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation menu"
+            className="animate-slide-in-left absolute left-0 top-0 flex h-full w-[276px] flex-col border-r shadow-2xl"
             style={{ borderColor: "var(--border)", background: "var(--surface)" }}
           >
-            <div className="flex justify-end p-2">
+            <div className="flex items-center justify-end px-3 pt-3">
               <IconButton onClick={() => setDrawer(false)} aria-label="Close menu">
                 <X size={16} />
               </IconButton>
             </div>
-            {sidebar}
+            <div className="min-h-0 flex-1">{sidebar}</div>
           </aside>
         </div>
       ) : null}
@@ -266,8 +274,12 @@ export function Layout() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1560px] flex-1 px-4 py-5 pb-24 lg:px-8 lg:py-7 lg:pb-10">
-          <Outlet />
+        <main className="w-full flex-1 px-4 py-5 pb-24 lg:px-6 lg:py-6 lg:pb-8">
+          <ErrorBoundary resetKey={location.pathname}>
+            <div key={location.pathname} className="animate-fade-in">
+              <Outlet />
+            </div>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -279,7 +291,7 @@ export function Layout() {
         }}
         aria-label="Primary navigation"
       >
-        {NAV.slice(0, 3).map((item) => {
+        {MOBILE_NAV.map((item) => {
           const Icon = item.icon;
           const isActive =
             item.to === "/realtime"

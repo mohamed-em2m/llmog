@@ -315,7 +315,7 @@ pre,
   line-height: 1.2;
   white-space: nowrap;
   color: var(--muted);
-  transition: all 140ms ease;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
   display: inline-flex;
   align-items: center;
   justify-content: center;

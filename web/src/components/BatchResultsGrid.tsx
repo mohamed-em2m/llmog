@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   CircleDashed,
@@ -35,7 +35,9 @@ function stateMeta(state?: string) {
   return STATE_META[state || "queued"] || { label: state || "Unknown", tone: "neutral", icon: <CircleDashed size={11} /> };
 }
 
-function Thumbnail({
+const PAGE_SIZE = 60;
+
+const Thumbnail = memo(function Thumbnail({
   src,
   alt,
   boxes,
@@ -46,9 +48,7 @@ function Thumbnail({
   boxes: BatchBoxOverlay[];
   showBoxes: boolean;
 }) {
-  const containerRef = useRef<HTMLDivElement>(null);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -56,76 +56,63 @@ function Thumbnail({
     setNatural(null);
   }, [src]);
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const update = () => setSize({ w: el.clientWidth, h: el.clientHeight });
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  let overlay: React.ReactNode = null;
-  if (showBoxes && natural && size.w > 0 && size.h > 0 && boxes.length) {
-    const scale = Math.min(size.w / natural.w, size.h / natural.h);
-    const rw = natural.w * scale;
-    const rh = natural.h * scale;
-    const ox = (size.w - rw) / 2;
-    const oy = (size.h - rh) / 2;
-    overlay = (
-      <svg
-        className="pointer-events-none absolute"
-        style={{ left: ox, top: oy, width: rw, height: rh }}
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {boxes.map((box, i) => {
-          const [x, y, w, h] = box.bbox;
-          return (
-            <rect
-              key={`${box.label}-${i}`}
-              x={x * 100}
-              y={y * 100}
-              width={Math.max(w * 100, 0.4)}
-              height={Math.max(h * 100, 0.4)}
-              fill="none"
-              stroke={colorForLabel(box.label)}
-              strokeWidth={2}
-              vectorEffect="non-scaling-stroke"
-            />
-          );
-        })}
-      </svg>
-    );
-  }
-
   return (
     <div
-      ref={containerRef}
       className="relative flex h-32 w-full items-center justify-center overflow-hidden"
       style={{ background: "var(--canvas-bg)" }}
     >
       {failed ? (
         <ImageOff size={22} style={{ color: "var(--muted)" }} />
       ) : (
-        <img
-          src={src}
-          alt={alt}
-          decoding="async"
-          loading="lazy"
-          className="h-full w-full object-contain"
-          onLoad={(e) => {
-            const img = e.currentTarget;
-            if (img.naturalWidth && img.naturalHeight) {
-              setNatural({ w: img.naturalWidth, h: img.naturalHeight });
-            }
-          }}
-          onError={() => setFailed(true)}
-        />
+        <div
+          className="relative max-h-full max-w-full"
+          style={
+            natural
+              ? { aspectRatio: `${natural.w} / ${natural.h}`, height: "100%", maxWidth: "100%" }
+              : { width: "100%", height: "100%" }
+          }
+        >
+          <img
+            src={src}
+            alt={alt}
+            decoding="async"
+            loading="lazy"
+            className="h-full w-full object-contain"
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth && img.naturalHeight) {
+                setNatural({ w: img.naturalWidth, h: img.naturalHeight });
+              }
+            }}
+            onError={() => setFailed(true)}
+          />
+          {showBoxes && natural && boxes.length ? (
+            <svg
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {boxes.map((box, i) => {
+                const [x, y, w, h] = box.bbox;
+                return (
+                  <rect
+                    key={`${box.label}-${i}`}
+                    x={x * 100}
+                    y={y * 100}
+                    width={Math.max(w * 100, 0.4)}
+                    height={Math.max(h * 100, 0.4)}
+                    fill="none"
+                    stroke={colorForLabel(box.label)}
+                    strokeWidth={2}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                );
+              })}
+            </svg>
+          ) : null}
+        </div>
       )}
-      {overlay}
       {showBoxes && boxes.length ? (
         <span
           className="absolute bottom-1 right-1 rounded px-1.5 py-0.5 text-[9px] font-bold"
@@ -136,7 +123,7 @@ function Thumbnail({
       ) : null}
     </div>
   );
-}
+});
 
 export function BatchResultsGrid({
   runId,
@@ -160,6 +147,11 @@ export function BatchResultsGrid({
   const [sort, setSort] = useState<ReviewSort>("default");
   const [showBoxes, setShowBoxes] = useState(true);
   const [density, setDensity] = useState<"comfortable" | "compact">("comfortable");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [runId, query, status, minScore, classFilter, sort]);
 
   const entries = useMemo<ReviewEntry[]>(
     () =>
@@ -333,74 +325,101 @@ export function BatchResultsGrid({
       ) : null}
 
       {filtered.length ? (
-        <div
-          className={cx(
-            "scroll-thin grid max-h-[600px] gap-3 overflow-auto pr-1",
-            density === "compact"
-              ? "grid-cols-3 sm:grid-cols-4 lg:grid-cols-5"
-              : "grid-cols-2 sm:grid-cols-3",
-          )}
-        >
-          {filtered.map((entry) => {
-            const m = stateMeta(entry.state);
-            const thumbUrl = withToken(
-              batchImageUrl(runId, entry.stem, {
-                maxEdge: density === "compact" ? 220 : 360,
-                cacheKey: `${entry.state}-${entry.roundsDone}`,
-              }),
-            );
-            return (
-              <button
-                key={entry.stem}
-                type="button"
-                onClick={() => onOpen(entry.stem)}
-                className="group overflow-hidden rounded-xl border text-left transition-shadow hover:shadow-md"
-                style={{
-                  borderColor: "var(--border)",
-                  background: "var(--surface)",
-                  boxShadow:
-                    activeStem === entry.stem
-                      ? "0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)"
-                      : undefined,
-                }}
-              >
-                <div className="relative">
-                  <Thumbnail
-                    src={thumbUrl}
-                    alt={entry.stem}
-                    boxes={entry.boxes}
-                    showBoxes={showBoxes}
-                  />
-                  <div className="absolute left-1.5 top-1.5">
-                    <Badge tone={m.tone as "ok" | "warn" | "danger" | "neutral"}>
-                      {m.icon}
-                      {m.label}
-                    </Badge>
+        <>
+          <div
+            className={cx(
+              "scroll-thin grid max-h-[600px] gap-3 overflow-auto pr-1",
+              density === "compact"
+                ? "grid-cols-3 sm:grid-cols-4 lg:grid-cols-5"
+                : "grid-cols-2 sm:grid-cols-3",
+            )}
+          >
+            {filtered.slice(0, visibleCount).map((entry) => {
+              const m = stateMeta(entry.state);
+              const thumbUrl = withToken(
+                batchImageUrl(runId, entry.stem, {
+                  maxEdge: density === "compact" ? 220 : 360,
+                  cacheKey: `${entry.state}-${entry.roundsDone}`,
+                }),
+              );
+              return (
+                <button
+                  key={entry.stem}
+                  type="button"
+                  onClick={() => onOpen(entry.stem)}
+                  className="group overflow-hidden rounded-xl border text-left transition-shadow hover:shadow-md"
+                  style={{
+                    borderColor: "var(--border)",
+                    background: "var(--surface)",
+                    boxShadow:
+                      activeStem === entry.stem
+                        ? "0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)"
+                        : undefined,
+                  }}
+                >
+                  <div className="relative">
+                    <Thumbnail
+                      src={thumbUrl}
+                      alt={entry.stem}
+                      boxes={entry.boxes}
+                      showBoxes={showBoxes}
+                    />
+                    <div className="absolute left-1.5 top-1.5">
+                      <Badge tone={m.tone as "ok" | "warn" | "danger" | "neutral"}>
+                        {m.icon}
+                        {m.label}
+                      </Badge>
+                    </div>
                   </div>
-                </div>
-                <div className={cx("px-2", density === "compact" ? "py-1" : "py-1.5")}>
-                  <div
-                    className="truncate text-xs font-semibold"
-                    style={{ color: "var(--text)" }}
-                    title={entry.stem}
-                  >
-                    {entry.stem}
+                  <div className={cx("px-2", density === "compact" ? "py-1" : "py-1.5")}>
+                    <div
+                      className="truncate text-xs font-semibold"
+                      style={{ color: "var(--text)" }}
+                      title={entry.stem}
+                    >
+                      {entry.stem}
+                    </div>
+                    <div
+                      className="flex items-center justify-between text-[10px]"
+                      style={{ color: "var(--muted)" }}
+                    >
+                      <span>{entry.roundsDone ? `round ${entry.roundsDone}` : "—"}</span>
+                      <span>
+                        {entry.boxes.length
+                          ? `${entry.boxes.length} box${entry.boxes.length === 1 ? "" : "es"}`
+                          : ""}
+                        {entry.score !== null ? ` · ${entry.score}/10` : ""}
+                      </span>
+                    </div>
                   </div>
-                  <div
-                    className="flex items-center justify-between text-[10px]"
-                    style={{ color: "var(--muted)" }}
-                  >
-                    <span>{entry.roundsDone ? `round ${entry.roundsDone}` : "—"}</span>
-                    <span>
-                      {entry.boxes.length ? `${entry.boxes.length} box` : ""}
-                      {entry.score !== null ? ` · ${entry.score}/10` : ""}
-                    </span>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                </button>
+              );
+            })}
+          </div>
+          {filtered.length > visibleCount ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--muted)" }}>
+              <span>
+                Showing {visibleCount} of {filtered.length} images
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+                  className="btn-ghost !px-3 !py-1 !text-xs"
+                >
+                  Show {Math.min(PAGE_SIZE, filtered.length - visibleCount)} more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filtered.length)}
+                  className="btn-ghost !px-3 !py-1 !text-xs"
+                >
+                  Show all
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : (
         <EmptyState
           icon={<Search size={22} />}
