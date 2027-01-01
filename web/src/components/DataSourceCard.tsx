@@ -45,10 +45,16 @@ function countLabel(task: BatchTask, summary: FolderSourceSummary | ManagedDatas
 function DatasetStats({
   task,
   dataset,
+  maxImages,
 }: {
   task: BatchTask;
   dataset: ManagedDataset;
+  maxImages?: number | null;
 }) {
+  const effectiveCount =
+    maxImages != null && maxImages > 0 && maxImages < dataset.eligible_images
+      ? `${maxImages} / ${dataset.eligible_images}`
+      : String(dataset.eligible_images);
   if (task === "free_annotation") {
     return (
       <div className="grid grid-cols-2 gap-2">
@@ -58,7 +64,7 @@ function DatasetStats({
             className="text-base font-extrabold tabular-nums"
             style={{ color: "var(--text)" }}
           >
-            {dataset.eligible_images}
+            {effectiveCount}
           </div>
         </div>
         <div className="panel-flat px-2.5 py-2">
@@ -81,7 +87,7 @@ function DatasetStats({
           className="text-base font-extrabold tabular-nums"
           style={{ color: "var(--text)" }}
         >
-          {dataset.eligible_images}
+          {effectiveCount}
         </div>
       </div>
       <div className="panel-flat px-2.5 py-2">
@@ -182,6 +188,7 @@ export function DataSourceCard({
   providerMeta = null,
   maxImportFiles = 200,
   disabled = false,
+  maxImages,
 }: {
   task: BatchTask;
   mode: DataSourceMode;
@@ -200,6 +207,7 @@ export function DataSourceCard({
   providerMeta?: DatasetProvidersMeta | null;
   maxImportFiles?: number;
   disabled?: boolean;
+  maxImages?: number | null;
 }) {
   const { toast } = useApp();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -464,7 +472,7 @@ export function DataSourceCard({
             </Field>
           ) : null}
 
-          <DatasetStats task={task} dataset={dataset} />
+          <DatasetStats task={task} dataset={dataset} maxImages={maxImages} />
           <SourceInfo task={task} dataset={dataset} />
 
           {isYolo ? (

@@ -1069,6 +1069,7 @@ export function BatchPage() {
             task={task}
             mode={sourceModes[task]}
             onModeChange={handleModeChange}
+            maxImages={task === "reclassification" ? reclassSettings.num_samples : null}
             folder={currentFolder}
             onFolderPathChange={handleFolderPathChange}
             onValidateFolder={() => void validateCurrentFolder()}
