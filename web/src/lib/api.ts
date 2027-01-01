@@ -314,7 +314,7 @@ export const classifyImages = (body: {
   multi_threshold?: number;
   include_none?: boolean;
 }) =>
-  api<import("./types").ImageClassifyResponse>("/classify/images", {
+  api<import("./types").ImageClassifyResponse>("/api/classify/images", {
     method: "POST",
     body: JSON.stringify(body),
   });

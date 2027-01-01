@@ -23,6 +23,7 @@ export function ClassifyPage() {
 
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
 
   const [classes, setClasses] = useState("");
   const [definitions, setDefinitions] = useState("");
@@ -89,7 +90,27 @@ export function ClassifyPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+    <div
+      className="mx-auto flex w-full max-w-6xl flex-col gap-4"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragActive(false);
+        void onFiles(e.dataTransfer.files);
+      }}
+    >
+      {dragActive && (
+        <div
+          className="rounded-xl border-2 border-dashed p-6 text-center text-sm font-semibold"
+          style={{ borderColor: "var(--accent)", color: "var(--accent)", background: "var(--surface-2)" }}
+        >
+          Drop images here to upload
+        </div>
+      )}
       <Card>
         <CardHeader
           title="Image Classification"
@@ -128,6 +149,20 @@ export function ClassifyPage() {
                 <Download size={14} />
                 Export CSV
               </Button>
+              {uploads.length > 0 && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    setUploads([]);
+                    setResults([]);
+                    setStatus(null);
+                  }}
+                  disabled={running}
+                >
+                  <Trash2 size={14} />
+                  Clear
+                </Button>
+              )}
             </div>
           }
         />
