@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
-import { Download, Loader2, Play, Trash2, Upload } from "lucide-react";
-import { classifyImages, uploadImages } from "../lib/api";
+import { Download, FolderOpen, Loader2, Play, Trash2, Upload } from "lucide-react";
+import { classifyImages, listUploads, uploadImages } from "../lib/api";
 import { exportClassificationCsv } from "../lib/exportCsv";
 import type { ImageClassifyResult, UploadItem } from "../lib/types";
 import { useApp } from "../state/AppContext";
@@ -37,6 +37,35 @@ export function ClassifyPage() {
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [results, setResults] = useState<ImageClassifyResult[]>([]);
+  const [filter, setFilter] = useState<"all" | "errors" | "low">("all");
+
+  async function onLoadExisting() {
+    setUploading(true);
+    try {
+      const { items: existing } = await listUploads();
+      setUploads((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...existing.filter((x) => !seen.has(x.id))];
+      });
+      toast(`Loaded ${existing.length} uploaded image(s).`, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not load uploads.", "error");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function exportJson() {
+    const blob = new Blob([JSON.stringify(results, null, 2)], {
+      type: "application/json;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "classification_results.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function onFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -134,6 +163,14 @@ export function ClassifyPage() {
                 Upload Images
               </Button>
               <Button
+                variant="ghost"
+                onClick={onLoadExisting}
+                disabled={uploading}
+              >
+                <FolderOpen size={14} />
+                Load Uploads
+              </Button>
+              <Button
                 variant="primary"
                 onClick={onRun}
                 disabled={running || uploads.length === 0}
@@ -147,7 +184,15 @@ export function ClassifyPage() {
                 disabled={results.length === 0}
               >
                 <Download size={14} />
-                Export CSV
+                CSV
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={exportJson}
+                disabled={results.length === 0}
+              >
+                <Download size={14} />
+                JSON
               </Button>
               {uploads.length > 0 && (
                 <Button
@@ -243,8 +288,21 @@ export function ClassifyPage() {
         </div>
 
         {status && (
-          <div className="mt-3 text-xs font-semibold" style={{ color: "var(--text)" }}>
-            {status}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold" style={{ color: "var(--text)" }}>
+              {status}
+            </div>
+            {results.length > 0 && (
+              <Segmented
+                value={filter}
+                options={[
+                  { value: "all", label: "All" },
+                  { value: "low", label: "Low conf" },
+                  { value: "errors", label: "Errors" },
+                ]}
+                onChange={setFilter}
+              />
+            )}
           </div>
         )}
       </Card>
@@ -256,7 +314,20 @@ export function ClassifyPage() {
         />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {uploads.map((img) => {
+          {uploads
+            .filter((img) => {
+              const res = results.find((r) => r.id === img.id);
+              if (filter === "errors") return Boolean(res?.error);
+              if (filter === "low") {
+                return Boolean(
+                  res &&
+                    !res.error &&
+                    res.predictions.some((p) => p.confidence < 60),
+                );
+              }
+              return true;
+            })
+            .map((img) => {
             const res = results.find((r) => r.id === img.id);
             return (
               <Card key={img.id} className="flex flex-col gap-2">

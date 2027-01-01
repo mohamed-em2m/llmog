@@ -71,7 +71,9 @@ def _select_items(items: List[Any], request: Dict[str, Any]) -> List[Any]:
             )
         selected = selected[begin:finish]
     if request.get("num_samples") is not None:
-        selected = selected[: int(request["num_samples"])]
+        sample_count = int(request["num_samples"])
+        if sample_count > 0:
+            selected = selected[:sample_count]
     return selected
 
 

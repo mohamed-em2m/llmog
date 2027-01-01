@@ -117,7 +117,7 @@ class BatchRunRequest(BaseModel):
     detector_template: str = ""
     judge_template: str = ""
     write_yolo_labels: bool = False
-    num_samples: Optional[int] = Field(default=None, ge=1)
+    num_samples: Optional[int] = Field(default=-1, ge=-1)
     shuffle: bool = False
     seed: int = 42
     start_index: int = Field(default=0, ge=0)
@@ -171,7 +171,7 @@ class ReclassRunRequest(BaseModel):
     none_labels: str = (
         "none,no_detection,nodetection,no_defect,background,unknown,negative,normal"
     )
-    num_samples: Optional[int] = Field(default=None, ge=1)
+    num_samples: Optional[int] = Field(default=-1, ge=-1)
     shuffle: bool = False
     seed: int = 42
     start_index: Optional[int] = Field(default=None, ge=0)

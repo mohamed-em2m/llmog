@@ -31,7 +31,7 @@ export const DEFAULT_RECLASS_SETTINGS: ReclassSettings = {
   drop_small_images: true,
   drop_none: true,
   none_labels: DEFAULT_NONE_LABELS,
-  num_samples: null,
+  num_samples: -1,
   shuffle: false,
   seed: 42,
   start_index: null,
@@ -352,15 +352,15 @@ export function ReclassSettingsPanel({
       >
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Max images" hint="Process only this many after sampling.">
+            <Field label="Max images" hint="Use -1 for all eligible images.">
               <TextInput
                 type="number"
-                min={1}
-                value={value.num_samples ?? ""}
-                placeholder="All eligible images"
+                min={-1}
+                value={value.num_samples ?? -1}
+                placeholder="-1 (all images)"
                 onChange={(e) => {
                   const parsed = optionalInt(e.target.value);
-                  set("num_samples", parsed === null ? null : Math.max(1, parsed));
+                  set("num_samples", parsed === null || parsed <= 0 ? -1 : parsed);
                 }}
               />
             </Field>
