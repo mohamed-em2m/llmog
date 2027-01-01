@@ -233,12 +233,18 @@ def detect_defect(
     Returns dict like {"class": "spot", "confidence": 4}
     """
     if decision_classifier is not None:
+        instruction = (
+            "Which class best describes ONLY the object inside the highlighted bounding box?"
+            if str(region_context or "crop").lower().strip() == "full_som"
+            else "Which class best describes the object or region shown in the image?"
+        )
         pred = decision_classifier.classify_crop(
             crop_image,
             known_class_names,
             class_definitions=class_definitions,
             class_mode=class_mode,
             none_labels=none_labels,
+            instruction=instruction,
         )
         # auto_label uses the 1-5 confidence scale (low-confidence review log);
         # decision decisions return probabilities on the 0-100 scale.

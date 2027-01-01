@@ -1164,7 +1164,11 @@ export function BatchPage() {
                 subtitle="Class mapping, relabel options and filters. Values are kept when you switch tasks."
               />
               <div className="mt-4">
-                <ReclassSettingsPanel value={reclassSettings} onChange={updateReclassSettings} />
+                <ReclassSettingsPanel
+                  value={reclassSettings}
+                  onChange={updateReclassSettings}
+                  endpointMode={settings?.endpoint_mode}
+                />
               </div>
             </Card>
           )}

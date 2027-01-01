@@ -76,10 +76,13 @@ function classModeLabel(mode: CategoryStrategy): string {
 export function ReclassSettingsPanel({
   value,
   onChange,
+  endpointMode,
 }: {
   value: ReclassSettings;
   onChange: (patch: Partial<ReclassSettings>) => void;
+  endpointMode?: string;
 }) {
+  const isDecision = endpointMode === "decisions";
   const set = <K extends keyof ReclassSettings>(
     key: K,
     next: ReclassSettings[K],
@@ -116,15 +119,19 @@ export function ReclassSettingsPanel({
           <div>
             <div className="label">Class handling mode</div>
             <Segmented
-              value={value.class_mode}
+              value={isDecision && value.class_mode === "free" ? "strict" : value.class_mode}
               options={[
                 { value: "strict", label: "Strict" },
                 { value: "hybrid", label: "Hybrid" },
-                { value: "free", label: "Free" },
+                ...(isDecision ? [] : [{ value: "free" as const, label: "Free" }]),
               ]}
               onChange={(mode) => set("class_mode", mode)}
             />
-            <div className="hint">{classModeHint(value.class_mode)}</div>
+            <div className="hint">
+              {isDecision
+                ? "Decision models are closed-set only: use Strict or Hybrid with data.yaml names or seed classes."
+                : classModeHint(value.class_mode)}
+            </div>
           </div>
 
           <div

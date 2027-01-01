@@ -235,6 +235,7 @@ class DecisionClassifier:
         class_definitions: str = "",
         class_mode: str = "strict",
         none_labels: str = DEFAULT_NONE_LABELS,
+        instruction: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Classify one crop / marked region into a closed set of classes."""
         _ensure_closed_set_mode(class_mode)
@@ -252,7 +253,8 @@ class DecisionClassifier:
             none_labels=none_labels,
             include_none=True,
             instruction=(
-                "Which class best describes the object or region shown in the image?"
+                instruction
+                or "Which class best describes the object or region shown in the image?"
             ),
         )
         pred["is_new_class"] = False

@@ -102,14 +102,33 @@ def _item(
     }
 
 
+def find_by_hash(sha256: str) -> dict[str, Any] | None:
+    """Return an existing upload item matching *sha256*, if present."""
+    if not sha256 or not config.UPLOAD_DIR.is_dir():
+        return None
+    for folder in config.UPLOAD_DIR.iterdir():
+        if not folder.is_dir():
+            continue
+        meta = paths.read_upload_meta(folder)
+        if str(meta.get("sha256") or "") == sha256:
+            return item_for_folder(folder)
+    return None
+
+
 def store_image_bytes(
     data: bytes,
     name: str,
     source: dict[str, Any] | None = None,
+    *,
+    dedupe: bool = False,
 ) -> dict[str, Any]:
     display_name = normalize_display_name(name)
     image, fmt = validate_image_bytes(data, display_name)
     digest = hashlib.sha256(data).hexdigest()
+    if dedupe:
+        existing = find_by_hash(digest)
+        if existing is not None:
+            return {**existing, "deduplicated": True}
     folder = paths.new_upload_dir()
     upload_id = folder.name
     stored_name = _stored_filename(display_name, fmt)

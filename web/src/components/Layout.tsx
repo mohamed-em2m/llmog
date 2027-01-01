@@ -26,6 +26,7 @@ const NAV_GROUPS = [
     label: "Workspace",
     items: [
       { to: "/batch", label: "Batch Processing", short: "Batch", icon: Layers, title: "Batch Processing" },
+      { to: "/classify", label: "Classify", short: "Classify", icon: SlidersHorizontal, title: "Image Classification" },
       { to: "/draw", label: "Draw & Recognize", short: "Draw", icon: PenTool, title: "Draw & Recognize" },
     ],
   },

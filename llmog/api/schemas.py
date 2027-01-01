@@ -238,3 +238,17 @@ class VideoJobRequest(BaseModel):
     tracker: str = "ByteTrack"
     detector_temp: float = 0.9
     preprocessing: PreprocessingOptions = Field(default_factory=PreprocessingOptions)
+
+
+class ImageClassifyRequest(BaseModel):
+    upload_ids: List[str] = Field(default_factory=list)
+    classes: str = ""
+    definitions: str = ""
+    class_mode: Literal["strict", "hybrid", "free"] = "strict"
+    classification_mode: Literal["single", "multi", "top_k"] = "single"
+    top_k: int = 3
+    multi_threshold: float = 50.0
+    include_none: bool = True
+    none_labels: str = (
+        "none,no_detection,nodetection,no_defect,background,unknown,negative,normal"
+    )

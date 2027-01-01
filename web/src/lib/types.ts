@@ -448,3 +448,26 @@ export interface ServerStatus {
   log_lines: number;
   start?: { phase: string; starting: boolean; messages: { ts: number; text: string }[]; error: string | null };
 }
+
+export interface ImageClassifyPrediction {
+  class: string;
+  confidence: number;
+  reasoning?: string;
+}
+
+export interface ImageClassifyResult {
+  id: string;
+  name: string;
+  url: string;
+  thumb_url: string;
+  predictions: ImageClassifyPrediction[];
+  error: string | null;
+}
+
+export interface ImageClassifyResponse {
+  status: string;
+  model: string;
+  mode: string;
+  classification_mode: string;
+  results: ImageClassifyResult[];
+}

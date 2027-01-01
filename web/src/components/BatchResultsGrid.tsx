@@ -113,6 +113,7 @@ function Thumbnail({
         <img
           src={src}
           alt={alt}
+          decoding="async"
           loading="lazy"
           className="h-full w-full object-contain"
           onLoad={(e) => {

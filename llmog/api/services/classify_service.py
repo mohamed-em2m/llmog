@@ -315,3 +315,145 @@ async def classify_regions(
     finally:
         if decision_classifier is not None:
             decision_classifier.close()
+
+
+async def classify_images(
+    upload_ids: List[str],
+    classes_str: str,
+    definitions: str = "",
+    class_mode: str = "strict",
+    classification_mode: str = "single",
+    top_k: int = 3,
+    multi_threshold: float = 50.0,
+    include_none: bool = True,
+    none_labels: str = "none,no_detection,nodetection,no_defect,background,unknown,negative,normal",
+) -> Dict[str, Any]:
+    """Whole-image classification over uploaded images (VLM or Decisions API)."""
+    from interface.batch.reclassification import classify_region, make_recls_client
+
+    from .. import config, settings_store
+    from . import paths, upload_store
+
+    mode_norm = (class_mode or "strict").lower().strip()
+    shape_norm = (classification_mode or "single").lower().strip()
+    classes = [c.strip().lower() for c in (classes_str or "").split(",") if c.strip()]
+
+    if not upload_ids:
+        raise ValueError("Select or upload at least one image.")
+    if not classes and "free" not in mode_norm:
+        raise ValueError(
+            f"Provide at least one target class for {class_mode.capitalize()} mode "
+            "or switch to Free mode."
+        )
+
+    endpoint = settings_store.endpoint_config()
+    if endpoint.get("use_decision_model"):
+        if "free" in mode_norm:
+            raise ValueError(
+                "Decision models are closed-set only: choose Strict or Hybrid mode."
+            )
+        if not classes:
+            raise ValueError(
+                "Decision models require at least one target class."
+            )
+
+    decision_classifier = None
+    client = None
+    model_name = ""
+    if endpoint.get("use_decision_model"):
+        from decisions import DecisionClassifier
+
+        decision_classifier = DecisionClassifier.from_config(endpoint)
+        model_name = decision_classifier.model
+    else:
+        client, model_name = make_recls_client(
+            endpoint["use_external_api"],
+            endpoint["ext_api_url"],
+            endpoint["ext_api_key"],
+            endpoint["ext_model_name"],
+            endpoint["local_port"],
+        )
+
+    def _run_one(upload_id: str) -> Dict[str, Any]:
+        source = paths.resolve_upload(upload_id)
+        if source is None:
+            return {
+                "id": upload_id,
+                "name": upload_id,
+                "url": "",
+                "thumb_url": "",
+                "predictions": [],
+                "error": "Upload not found.",
+            }
+        folder = config.UPLOAD_DIR / upload_id
+        item = upload_store.item_for_folder(folder) or {
+            "id": upload_id,
+            "name": source.name,
+            "url": f"/api/uploads/{upload_id}/source",
+            "thumb_url": f"/api/uploads/{upload_id}/thumb",
+        }
+        try:
+            with Image.open(source) as im:
+                image = im.convert("RGB")
+            if decision_classifier is not None:
+                preds = decision_classifier.classify(
+                    image,
+                    classes,
+                    class_definitions=definitions,
+                    class_mode=mode_norm,
+                    classification_mode=shape_norm,
+                    top_k=max(1, int(top_k or 1)),
+                    multi_threshold=float(multi_threshold or 50.0),
+                    none_labels=none_labels,
+                    include_none=bool(include_none),
+                )
+            else:
+                res = classify_region(
+                    image,
+                    client,
+                    model_name,
+                    classes,
+                    definitions,
+                    mode_norm,
+                    None,
+                )
+                preds = [
+                    {
+                        "class": str(res.get("class") or "none").strip().lower(),
+                        "confidence": float(res.get("confidence", 0) or 0),
+                        "reasoning": str(res.get("reasoning") or "").strip(),
+                    }
+                ]
+            return {
+                "id": upload_id,
+                "name": item.get("name", upload_id),
+                "url": item.get("url", ""),
+                "thumb_url": item.get("thumb_url", ""),
+                "predictions": preds,
+                "error": None,
+            }
+        except Exception as exc:
+            return {
+                "id": upload_id,
+                "name": item.get("name", upload_id),
+                "url": item.get("url", ""),
+                "thumb_url": item.get("thumb_url", ""),
+                "predictions": [],
+                "error": str(exc),
+            }
+
+    try:
+        results = await asyncio.gather(
+            *(asyncio.to_thread(_run_one, uid) for uid in upload_ids)
+        )
+        ok_count = sum(1 for r in results if not r["error"])
+        return {
+            "status": f"Classified {ok_count}/{len(results)} image(s) with {model_name}",
+            "model": model_name,
+            "mode": mode_norm,
+            "classification_mode": shape_norm,
+            "results": results,
+        }
+    finally:
+        if decision_classifier is not None:
+            decision_classifier.close()

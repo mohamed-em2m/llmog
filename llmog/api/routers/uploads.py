@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 from typing import List
 
@@ -19,12 +20,14 @@ router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 async def upload_images(
     files: List[UploadFile] = File(...),
     group: str | None = Form(None),
+    dedupe: bool = Form(True),
 ) -> dict:
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded.")
     group_value = (group or "").strip()[:80]
     items = []
     errors: List[str] = []
+    deduplicated_count = 0
     for upload in files:
         name = upload.filename or "image"
         data = await upload.read()
@@ -38,15 +41,24 @@ async def upload_images(
         if group_value:
             source["group"] = group_value
         try:
-            item = upload_store.store_image_bytes(data, name, source)
+            item = await asyncio.to_thread(
+                upload_store.store_image_bytes, data, name, source, dedupe=dedupe
+            )
         except ValueError as exc:
             errors.append(str(exc))
             continue
+        if item.get("deduplicated"):
+            deduplicated_count += 1
         items.append(item)
     if not items:
         detail = errors[0] if errors else "No valid images were uploaded."
         raise HTTPException(status_code=400, detail=detail)
-    return {"items": items, "errors": errors, "received": len(files)}
+    return {
+        "items": items,
+        "errors": errors,
+        "received": len(files),
+        "deduplicated_count": deduplicated_count,
+    }
 
 
 @router.get("")

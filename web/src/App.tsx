@@ -7,6 +7,7 @@ import { LoginScreen } from "./components/LoginScreen";
 import { EndpointPage } from "./pages/EndpointPage";
 import { BatchPage } from "./pages/BatchPage";
 import { DrawPage } from "./pages/DrawPage";
+import { ClassifyPage } from "./pages/ClassifyPage";
 import { PromptsPage } from "./pages/PromptsPage";
 import { RealtimePage } from "./pages/RealtimePage";
 import { RealtimeDrawPage } from "./pages/RealtimeDrawPage";
@@ -44,6 +45,7 @@ export default function App() {
         <Route element={<Layout />}>
           <Route path="/endpoint" element={<EndpointPage />} />
           <Route path="/batch" element={<BatchPage />} />
+          <Route path="/classify" element={<ClassifyPage />} />
           <Route path="/draw" element={<DrawPage />} />
           <Route path="/prompts" element={<PromptsPage />} />
           <Route path="/realtime" element={<RealtimePage />} />

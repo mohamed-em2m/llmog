@@ -304,6 +304,21 @@ export function batchImageUrl(
 }
 
 // ── Classify ──────────────────────────────────────────────────────────────
+export const classifyImages = (body: {
+  upload_ids: string[];
+  classes: string;
+  definitions?: string;
+  class_mode: "strict" | "hybrid" | "free";
+  classification_mode: "single" | "multi" | "top_k";
+  top_k?: number;
+  multi_threshold?: number;
+  include_none?: boolean;
+}) =>
+  api<import("./types").ImageClassifyResponse>("/classify/images", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
 export const classifyRegions = (body: {
   image_base64: string;
   regions: { x1: number; y1: number; x2: number; y2: number }[];
